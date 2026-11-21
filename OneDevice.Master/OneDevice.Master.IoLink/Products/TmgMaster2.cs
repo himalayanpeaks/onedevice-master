@@ -92,12 +92,10 @@ namespace OneDevice.Master.IoLink.Products
                     return;
                 try
                 {
-                    StopAnnouncingData();
+                    StopAnnouncingData(); // waits until the announcer loop has finished
                     _isAnnouncerRunning = false;
                     Log.Information("Process data announcer stopped successfully.");
 
-                    // Wait for announcer to stop gracefully
-                    OneDevice.Toolbox.Tools.Wait(ProcessDataReadDelayMs);
                 }
                 catch (Exception ex)
                 {

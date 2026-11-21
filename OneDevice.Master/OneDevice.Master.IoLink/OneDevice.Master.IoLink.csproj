@@ -5,10 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
 	  <PackageIcon>icon.png</PackageIcon>
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <PackageValidationBaselineVersion>3.0.0</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="DeviceDescriptor.Factory" Version="4.0.0" />
+    <PackageReference Include="DeviceDescriptor.Factory" Version="4.0.1" />
     <PackageReference Include="Master.IoLink.Tmg" Version="2.0.1" />
     <PackageReference Include="Serilog" Version="4.3.1" />
 	  <None Include="icon.png" Pack="true" PackagePath="" />
