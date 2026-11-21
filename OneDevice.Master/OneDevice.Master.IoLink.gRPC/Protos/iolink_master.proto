@@ -1,0 +1,355 @@
+syntax = "proto3";
+
+option csharp_namespace = "OneDevice.Master.IoLink.gRPC";
+
+package iolink_master;
+
+// IoLink Master Service - Provides device management and data access
+service IoLinkMasterService {
+  // Device connection management
+  rpc Connect(ConnectRequest) returns (ConnectResponse);
+  rpc Disconnect(DisconnectRequest) returns (DisconnectResponse);
+  
+  // Sensor management
+  rpc SelectSensorAtPort(SelectSensorRequest) returns (SelectSensorResponse);
+  rpc ConnectSensor(ConnectSensorRequest) returns (ConnectSensorResponse);
+  rpc DisconnectSensor(DisconnectSensorRequest) returns (DisconnectSensorResponse);
+  
+  // Parameter operations
+  rpc ReadParameter(ReadParameterRequest) returns (ReadParameterResponse);
+  rpc WriteParameter(WriteParameterRequest) returns (WriteParameterResponse);
+  rpc WriteCommand(WriteCommandRequest) returns (WriteCommandResponse);
+  rpc UpdateDataFromSensor(UpdateDataRequest) returns (UpdateDataResponse);
+  rpc GetAllParameters(GetAllParametersRequest) returns (GetAllParametersResponse);
+  
+  // IoLink-specific operations
+  rpc ReadParamByIndex(ReadParamByIndexRequest) returns (ReadParamByIndexResponse);
+  rpc WriteParamByIndex(WriteParamByIndexRequest) returns (WriteParamByIndexResponse);
+    
+  // Real-time process data streaming
+  rpc StreamProcessData(StreamProcessDataRequest) returns (stream ProcessDataUpdate);
+
+  // Real-time event streaming
+  rpc StreamEvents(StreamEventsRequest) returns (stream EventUpdate);
+
+  // Process data announcement control
+  rpc StartProcessDataAnnouncement(StartProcessDataAnnouncementRequest) returns (StartProcessDataAnnouncementResponse);
+  rpc StopProcessDataAnnouncement(StopProcessDataAnnouncementRequest) returns (StopProcessDataAnnouncementResponse);
+
+  // Descriptor and metadata
+  rpc GetDescriptor(GetDescriptorRequest) returns (GetDescriptorResponse);
+  rpc GetChannelInfo(GetChannelInfoRequest) returns (GetChannelInfoResponse);
+}
+
+// Connection messages
+message ConnectRequest {
+  string master_id = 1;
+  string init_string = 2;  // e.g., "COM3" fot tmg master
+}
+
+message ConnectResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  bool is_connected = 3;
+}
+
+message DisconnectRequest {
+  string master_id = 1;
+}
+
+message DisconnectResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+}
+
+// Sensor selection messages
+message SelectSensorRequest {
+  string master_id = 1;
+  int32 port_number = 2;
+}
+
+message SelectSensorResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+}
+
+message ConnectSensorRequest {
+  string master_id = 1;
+  int32 port_number = 2;  // Optional, uses selected port if not specified
+}
+
+message ConnectSensorResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  bool is_sensor_connected = 3;
+}
+
+message DisconnectSensorRequest {
+  string master_id = 1;
+}
+
+message DisconnectSensorResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+}
+
+// Parameter operation messages
+message ReadParameterRequest {
+  string master_id = 1;
+  string parameter_name = 2;
+  int32 port_number = 3;  // Optional, uses selected port
+}
+
+message ReadParameterResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  VariableData variable = 3;
+}
+
+message WriteParameterRequest {
+  string master_id = 1;
+  string parameter_name = 2;
+  string value = 3;
+  int32 port_number = 4;  // Optional
+}
+
+message WriteParameterResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+}
+
+message WriteCommandRequest {
+  string master_id = 1;
+  string command_name = 2;
+  string value = 3;
+  int32 port_number = 4;  // Optional
+}
+
+message WriteCommandResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+}
+
+message UpdateDataRequest {
+  string master_id = 1;
+  int32 port_number = 2;  // Optional, -1 for all sensors
+}
+
+message UpdateDataResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  repeated VariableData updated_variables = 3;
+}
+
+message GetAllParametersRequest {
+  string master_id = 1;
+  int32 port_number = 2;
+}
+
+message GetAllParametersResponse {
+  repeated string parameter_names = 1;
+}
+
+// IoLink-specific index-based operations
+message ReadParamByIndexRequest {
+  string master_id = 1;
+  int32 index = 2;
+  int32 subindex = 3;
+}
+
+message ReadParamByIndexResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  bytes data = 3;
+}
+
+message WriteParamByIndexRequest {
+  string master_id = 1;
+  int32 index = 2;
+  int32 subindex = 3;
+  bytes data = 4;
+}
+
+message WriteParamByIndexResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+}
+
+message AddProcessDataIndexRequest {
+  string master_id = 1;
+  int32 process_data_index = 2;
+}
+
+message AddProcessDataIndexResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  int32 length_in_bytes = 3;
+}
+
+// Process data streaming
+message StreamProcessDataRequest {
+  string master_id = 1;
+  int32 port_number = 2;
+}
+
+// Process data announcement control
+message StartProcessDataAnnouncementRequest {
+  string master_id = 1;
+}
+
+message StartProcessDataAnnouncementResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  bool is_started = 3;
+}
+
+message StopProcessDataAnnouncementRequest {
+  string master_id = 1;
+}
+
+message StopProcessDataAnnouncementResponse {
+  int32 error_code = 1;
+  string error_message = 2;
+  bool is_stopped = 3;
+}
+
+message ProcessDataUpdate {
+  int32 channel_number = 1;
+  int32 index = 2;
+  int32 subindex = 3;
+  bytes data = 4;
+  int64 timestamp = 5;
+  string parameter_name = 6;
+  string display_name = 7;
+  string value = 8;
+  string data_type = 9;
+  string minimum = 10;
+  string maximum = 11;
+  int32 length_in_bits = 12;
+  int32 process_data_index = 13;
+  bool is_parameter = 14;
+  bool is_process_data = 15;
+
+  // Event data fields (when is_process_data = false, these contain event information)
+  uint32 event_number = 16;
+  uint32 event_code = 17;
+  uint32 event_instance = 18;
+  uint32 event_mode = 19;
+  uint32 event_type = 20;
+  bool event_pd_valid = 21;
+  bool event_local_generated = 22;
+  uint32 event_sensor_status = 23;
+  string event_name = 24;
+  string event_description = 25;
+  string event_severity = 26;
+}
+
+
+// Event streaming messages
+message StreamEventsRequest {
+  string master_id = 1;
+  int32 port_number = 2;  // Optional, uses selected port if not specified
+}
+
+message EventUpdate {
+  int32 channel_number = 1;
+  int64 timestamp = 2;
+  uint32 event_number = 3;
+  uint32 event_code = 4;
+  uint32 instance = 5;
+  uint32 mode = 6;
+  uint32 type = 7;
+  bool pd_valid = 8;
+  bool local_generated = 9;
+  string event_name = 10;        // Human-readable event name (if available)
+  string event_description = 11; // Event description (if available)
+  string severity = 12;           // e.g., "Info", "Warning", "Error"
+}
+
+
+// Descriptor and metadata messages
+message GetDescriptorRequest {
+  string master_id = 1;
+}
+
+message GetDescriptorResponse {
+  int32 parameter_count = 1;
+  int32 command_count = 2;
+  int32 process_data_count = 3;
+  repeated VariableData parameters = 4;
+  repeated VariableData commands = 5;
+}
+
+message GetChannelInfoRequest {
+  string master_id = 1;
+  int32 channel_number = 2;
+}
+
+message GetChannelInfoResponse {
+  string channel_name = 1;
+  bool is_active = 2;
+  int32 m_channel_prop = 3;  // IoLink-specific channel property
+  repeated VariableData variables = 4;
+}
+
+// Common data structures
+message VariableData {
+  // Core identification
+  string name = 1;
+  int32 index = 2;
+  int32 subindex = 3;
+
+  // Data value and type information
+  string value = 4;
+  string data_type = 5;  // UINT, INT, CHAR, BOOL, etc.
+  int32 length_in_bits = 6;
+  int32 offset = 7;
+  int32 array_count = 9;
+
+  // Variable classification  
+  string variable_kind = 10;  // Parameter, Command, ProcessData, etc.
+  bool is_dynamic = 8;
+
+  // Display and identification
+  string display_name = 11;
+  string text_id = 12;
+  string owner_id = 13;
+
+  // Value constraints and validation
+  string default_value = 14;
+  string minimum = 15;
+  string maximum = 16;
+  string valid = 17;
+
+  // Access control
+  string access = 18;  // ro, wo, rw
+  string access_right_restriction = 19;
+
+  // MenuVariable-specific properties
+  string menu_id = 20;
+  string menu_path = 21;
+  string role = 22;
+
+  // Display and formatting
+  string display_format = 23;
+  string unit_code = 24;
+
+  // Scaling and conversion
+  string gradient = 25;
+  string scaling_offset = 26;
+
+  // Button and UI
+  string button_value = 27;
+  bool is_subindex_supported = 28;
+
+  // Value display mappings
+  map<string, string> valid_display_texts = 29;
+}
+
+message DeviceInfo {
+  string name = 1;
+  bool is_connected = 2;
+  int32 selected_channel = 3;
+  string mode = 4;  // Communication, ProcessData, StandardInputOutput
+  int32 number_of_channels = 5;
+}

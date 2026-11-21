@@ -1,8 +1,8 @@
-# OneDriver.Master.Abstract
+# OneDevice.Master.Abstract
 
-**OneDriver.Master.Abstract** is a foundational .NET library that defines a common abstraction layer for communication masters across various industrial protocols. This includes, but is not limited to, IO-Link, Modbus, and CANopen.
+**OneDevice.Master.Abstract** is a foundational .NET library that defines a common abstraction layer for communication masters across various industrial protocols. This includes, but is not limited to, IO-Link, Modbus, and CANopen.
 
-It serves as the base interface and class definition that all protocol-specific master drivers should implement, ensuring a consistent and modular approach to device communication in the OneDriver ecosystem.
+It serves as the base interface and class definition that all protocol-specific master drivers should implement, ensuring a consistent and modular approach to device communication in the OneDevice ecosystem.
 
 ---
 
