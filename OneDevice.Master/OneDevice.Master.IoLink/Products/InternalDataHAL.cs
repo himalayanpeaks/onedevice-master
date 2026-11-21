@@ -36,5 +36,17 @@ namespace OneDevice.Master.IoLink.Products
         public byte PdValid { get; }
         public byte LocalGenerated { get; }
         public uint SensorStatus { get; }
+
+        /// <summary>
+        ///     True when <see cref="ProcessData" /> or the PD-valid flag changed since the previous sample.
+        ///     False when the sample was only raised because of an IO-Link event (<see cref="HasEvent" />).
+        /// </summary>
+        public bool ProcessDataChanged { get; init; } = true;
+
+        /// <summary>PD-valid flag reported by the master, or null if the master does not report it.</summary>
+        public bool? IsProcessDataValid { get; init; }
+
+        /// <summary>True when the sample carries an IO-Link event (event code ≠ 0).</summary>
+        public bool HasEvent => EventCode != 0;
     }
 }

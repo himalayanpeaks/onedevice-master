@@ -22,9 +22,23 @@ namespace OneDevice.Master.IoLink
     {
         private IMasterHAL DeviceHAL { get; set; }
 
+        /// <summary>Raised per PdIn item when the process data changed (on the polling thread).</summary>
         public event EventHandler<ProcessDataEventArgs>? ProcessDataReceived;
+
+        /// <summary>Raised when an IO-Link event (event code ≠ 0) was received (on the polling thread).</summary>
         public event EventHandler<IoLinkEventArgs>? IoLinkEventReceived;
-        
+
+        /// <summary>Raised once per change with a complete, immutable sample (on the polling thread).</summary>
+        public event EventHandler<ProcessDataSnapshot>? ProcessDataUpdated;
+
+        private ProcessDataSnapshot? _latestProcessData;
+
+        /// <summary>
+        ///     Most recent process data, or null before the first sample. Safe to read from any thread; prefer this
+        ///     over the values in the descriptor's PdInCollection, which are updated on the polling thread.
+        /// </summary>
+        public ProcessDataSnapshot? LatestProcessData => Volatile.Read(ref _latestProcessData);
+
 
         public Device(string name, IValidator validator, IMasterHAL deviceHAL, Descriptor descriptor) :
             base(new DeviceParams(name), validator,
@@ -59,22 +73,33 @@ namespace OneDevice.Master.IoLink
             }
         }
 
+        // Called by the HAL's poll thread only when process data changed or an IO-Link event arrived.
         private void ProcessDataChanged(object sender, InternalDataHAL e)
         {
-            if (e.ProcessData == null || e.ProcessData.Length == 0)
-                return;
-
-            var local = _descriptor.Variables.PdInCollection.ToList();
-            foreach (var parameter in local)
+            if (e.ProcessDataChanged && e.ProcessData is { Length: > 0 })
             {
-                var processValue = DataConverter.MaskByteArray(e.ProcessData, parameter.Offset, parameter.LengthInBits,
-                    parameter.DataType, false);
-                TrySetVariableValue(parameter, processValue);
-                ProcessDataReceived?.Invoke(this, new ProcessDataEventArgs(parameter, e.ChannelNumber, e.TimeStamp));
+                var raw = (byte[])e.ProcessData.Clone();
+                var items = _descriptor.Variables.PdInCollection.ToList();
+                var values = new Dictionary<string, string>(items.Count);
+                foreach (var parameter in items)
+                    values[parameter.Name] = DataConverter.MaskByteArray(raw, parameter.Offset, parameter.LengthInBits,
+                        parameter.DataType, false);
+
+                var snapshot = new ProcessDataSnapshot(e.ChannelNumber, raw, e.IsProcessDataValid, values, e.TimeStamp);
+                Volatile.Write(ref _latestProcessData, snapshot);
+                ProcessDataUpdated?.Invoke(this, snapshot);
+
+                // Backwards compatible: per-item variables and events.
+                foreach (var parameter in items)
+                {
+                    TrySetVariableValue(parameter, values[parameter.Name]);
+                    ProcessDataReceived?.Invoke(this, new ProcessDataEventArgs(parameter, e.ChannelNumber, e.TimeStamp));
+                }
             }
 
-            //Control event code in application and only raise event if event code is not 0 
-            IoLinkEventReceived?.Invoke(this, new IoLinkEventArgs(e.Number, e.EventCode, e.Instance, e.Mode, e.Type, e.PdValid, e.LocalGenerated, e.SensorStatus, e.ChannelNumber, e.TimeStamp));
+            if (e.HasEvent)
+                IoLinkEventReceived?.Invoke(this, new IoLinkEventArgs(e.Number, e.EventCode, e.Instance, e.Mode, e.Type,
+                    e.PdValid, e.LocalGenerated, e.SensorStatus, e.ChannelNumber, e.TimeStamp));
         }
 
         private void Parameters_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -192,8 +217,14 @@ namespace OneDevice.Master.IoLink
             Log.Information($"Read {param.Name}");
 
             TrySetVariableValue(param, null);
+            var subindex = (param as Variable)?.Subindex ?? 0;
             var err = DeviceHAL.ReadRecord(Convert.ToUInt16(param.Index),
-                Convert.ToByte(((Variable)param).Subindex), out var data, out _, out _, out _);
+                Convert.ToByte(subindex), out var data, out _, out var errorCode, out var additionalCode);
+
+            // ISDU error 0x80/0x12 "subindex not available": the device only allows access to the whole record.
+            if (subindex > 0 && (data == null || data.Length == 0) &&
+                errorCode == IsduErrorDeviceApplication && additionalCode == IsduSubindexNotAvailable)
+                return ReadRecordItem(param, subindex);
 
             if (Equals(data, null))
                 throw new Exception("index: " + param.Index + " read value is null");
@@ -223,6 +254,30 @@ namespace OneDevice.Master.IoLink
                 // For RecordT and other unsupported types, return raw bytes as comma-separated values
                 TrySetVariableValue(param, string.Join(",", data.Select(x => x.ToString()).ToArray()));
             }
+            return (int)err;
+        }
+
+        private const byte IsduErrorDeviceApplication = 0x80;
+        private const byte IsduSubindexNotAvailable = 0x12;
+
+        // Reads the whole record (subindex 0) and extracts one item using its IODD bit offset and length.
+        private int ReadRecordItem(BasicVariable param, int subindex)
+        {
+            var err = DeviceHAL.ReadRecord(Convert.ToUInt16(param.Index), 0, out var record, out _,
+                out var errorCode, out var additionalCode);
+            if (record == null || record.Length == 0)
+                throw new Exception($"index: {param.Index} subindex {subindex} is not supported and the whole record " +
+                                    $"could not be read (ISDU error 0x{errorCode:X2}{additionalCode:X2})");
+
+            var value = DataConverter.MaskByteArray(record, param.Offset, param.LengthInBits, param.DataType, false);
+            if (value.Length == 0)
+                throw new Exception($"index: {param.Index} subindex {subindex}: item (bit offset {param.Offset}, " +
+                                    $"{param.LengthInBits} bits) does not fit the {record.Length}-byte record");
+
+            Log.Information("Index {Index} subindex {Subindex} not accessible on the device; extracted from the " +
+                            "whole record (bit offset {Offset}, {Bits} bits) = {Value}",
+                param.Index, subindex, param.Offset, param.LengthInBits, value);
+            TrySetVariableValue(param, value);
             return (int)err;
         }
 

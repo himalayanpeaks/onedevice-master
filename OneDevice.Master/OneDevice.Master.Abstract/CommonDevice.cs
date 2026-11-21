@@ -217,7 +217,9 @@ namespace OneDevice.Master.Abstract
             }
             catch (Exception e)
             {
-                Log.Error(e.Message);
+                // Previously err stayed 0 here, so a failed write was reported as success.
+                Log.Error("Write command {Name} failed: {Message}", command.Name, e.Message);
+                err = (int)Contracts.Definition.Error.SensorCommunicationError;
             }
 
             return err;
@@ -248,7 +250,9 @@ namespace OneDevice.Master.Abstract
             }
             catch (Exception e)
             {
-                Log.Error(e.ToString());
+                // Previously err stayed 0 here, so a failed read was reported as success with an empty value.
+                Log.Error("Read {Name} failed: {Message}", parameter.Name, e.Message);
+                err = (int)Contracts.Definition.Error.SensorCommunicationError;
             }
             return err;
         }

@@ -8,24 +8,102 @@ using static OneDevice.Master.IoLink.Products.Definition;
 
 namespace OneDevice.Master.IoLink.Products
 {
+    /// <summary>
+    ///     HAL for the TMG IO-Link USB Master V2 (IOLUSBIF20 DLL).
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         The DLL must not be called from two threads at the same time. Every DLL call goes through one lock, so
+    ///         process-data polling keeps running while parameters (ISDU) are read or written; requests simply take
+    ///         turns. (Previously each ISDU access stopped polling and never restarted it.)
+    ///     </para>
+    ///     <para>
+    ///         Process data is polled every <see cref="ProcessDataReadDelayMs" /> ms and only published when the
+    ///         PDin bytes or the PD-valid flag change, or when an IO-Link event (event code ≠ 0) arrives.
+    ///     </para>
+    /// </remarks>
     public class TmgMaster2 : DataTunnel<InternalDataHAL>, IMasterHAL
     {
         private ushort ProcessDataIndex { get; set; }
         private byte ProcessDataSubIndex { get; set; }
-        public uint ProcessDataReadDelayMs { get; set; } = 200;
+
+        /// <summary>
+        ///     Process-data poll interval in milliseconds (default 50 ms = 20 Hz). The wait happens between polls,
+        ///     outside the DLL lock, so it never delays parameter access.
+        /// </summary>
+        public uint ProcessDataReadDelayMs { get; set; } = 50;
+
+        protected override TimeSpan PollInterval => TimeSpan.FromMilliseconds(ProcessDataReadDelayMs);
+
+        // Serializes every call into the IOLUSBIF20 DLL.
+        private readonly object _dllLock = new object();
 
         // Thread-safe announcer control
         private readonly object _announcerLock = new object();
         private bool _isAnnouncerRunning = false;
 
+        // Last published state, for change detection (only touched by the poll thread).
+        private byte[]? _lastProcessData;
+        private byte _lastPdValid = byte.MaxValue;
+        private bool _lastReadFailed;
+
+        // Status bits returned by IOL_ReadInputs / IOL_ReadEvent (IOLUSBIF20.h).
+        private const uint StatusEventAvailable = 0x04; // BIT_EVENTAVAILABLE
+        private const uint StatusPdValid = 0x08;        // BIT_PDVALID
+        private const uint StatusStateKnown = 0x80;     // BIT_SENSORSTATEKNOWN: the other bits are only meaningful if set
+
+        private long _processDataPollCount;
+
+        /// <summary>Number of process-data polls since creation (diagnostics: shows that polling is alive).</summary>
+        public long ProcessDataPollCount => Interlocked.Read(ref _processDataPollCount);
+
         protected override void FetchDataForTunnel(ref InternalDataHAL data)
         {
+            Interlocked.Increment(ref _processDataPollCount);
             byte[] readBuffer = new byte[0];
             var err = ProcessDataReadInputs(ref readBuffer, out var length, out var status);
-            var eventErr = ReadEvent(out var number, out var eventCode, out var instance, out var mode, out var type, out var pdValid, out var localGenerated, out var sensorStatus);
-            data = new InternalDataHAL(SensorPortNumber, readBuffer, number, eventCode, instance, mode, type, pdValid, localGenerated, sensorStatus);
-            if (err != t_eInternal_Return_Codes.RETURN_OK || length == 0)
-                Log.Error("Process data index " + ProcessDataIndex + " couldn't be read: " + err);
+
+            var readOk = err == t_eInternal_Return_Codes.RETURN_OK && length > 0;
+            if (!readOk && !_lastReadFailed)
+                Log.Warning("Process data of port {Port} couldn't be read: {Error}", SensorPortNumber, err);
+            else if (readOk && _lastReadFailed)
+                Log.Information("Process data of port {Port} readable again", SensorPortNumber);
+            _lastReadFailed = !readOk;
+
+            // PD-valid and "event available" come with the status of IOL_ReadInputs, but only if the master marks
+            // the status as known. (The TMG USB Master V2 tested returns status 0: then validity is unknown and
+            // events are polled every cycle.)
+            var statusKnown = readOk && (status & StatusStateKnown) != 0;
+            bool? isValid = statusKnown ? (status & StatusPdValid) != 0 : null;
+            var pdValid = (byte)(isValid == true ? 1 : 0);
+            ushort number = 0, eventCode = 0;
+            byte instance = 0, mode = 0, type = 0, localGenerated = 0;
+            uint sensorStatus = status;
+            var hasEvent = false;
+            if (err == t_eInternal_Return_Codes.RETURN_OK && (!statusKnown || (status & StatusEventAvailable) != 0))
+            {
+                var eventErr = ReadEvent(out number, out eventCode, out instance, out mode, out type, out _,
+                    out localGenerated, out sensorStatus);
+                hasEvent = eventErr == t_eInternal_Return_Codes.RETURN_OK && eventCode != 0;
+            }
+
+            var pdValidChanged = statusKnown && pdValid != _lastPdValid;
+            var pdChanged = readOk && (_lastProcessData == null || !readBuffer.AsSpan().SequenceEqual(_lastProcessData));
+            if (!pdChanged && !pdValidChanged && !hasEvent)
+                return; // nothing new: keep the previous instance, DataTunnel publishes nothing
+
+            if (readOk)
+            {
+                _lastProcessData = readBuffer;
+                _lastPdValid = pdValid;
+            }
+
+            data = new InternalDataHAL(SensorPortNumber, _lastProcessData ?? readBuffer, number, eventCode, instance,
+                mode, type, pdValid, localGenerated, sensorStatus)
+            {
+                ProcessDataChanged = pdChanged || pdValidChanged,
+                IsProcessDataValid = isValid
+            };
         }
         private readonly t_eIoLinkVersion _mIoLinkDeviceVersion = t_eIoLinkVersion.VERSION_1_1;
         private int _handle = 0;
@@ -38,7 +116,10 @@ namespace OneDevice.Master.IoLink.Products
         public OneDevice.Module.Definition.ConnectionError Open(string initString, IValidator validator)
         {
             string comport = validator.ValidationRegex.Match(initString).Groups[1].Value;
-            _handle = IOL_Create(comport);
+            lock (_dllLock) _handle = IOL_Create(comport);
+            _lastProcessData = null;
+            _lastPdValid = byte.MaxValue;
+            _lastReadFailed = false;
             if (_handle == 0)
                 Log.Error("TMG master - PC connection: " + (t_eInternal_Return_Codes)_handle + ", error code " + _handle);
             if (_handle <= 0)
@@ -52,10 +133,13 @@ namespace OneDevice.Master.IoLink.Products
             StopProcessDataAnnouncer();
 
             var status = 0;
-            if (_handle > 0)
+            lock (_dllLock)
             {
-                status = IOL_Destroy(_handle);
-                _handle = 0;
+                if (_handle > 0)
+                {
+                    status = IOL_Destroy(_handle);
+                    _handle = 0;
+                }
             }
             if (status == 0)
                 return OneDevice.Module.Definition.ConnectionError.NoError;
@@ -130,9 +214,8 @@ namespace OneDevice.Master.IoLink.Products
                 SubIndex = subIndex
             };
 
-            StopProcessDataAnnouncer();            
-            var status = IOL_ReadReq(_handle, (uint)SensorPortNumber, ref param);
-            //StartProcessDataAnnouncer();
+            int status;
+            lock (_dllLock) status = IOL_ReadReq(_handle, (uint)SensorPortNumber, ref param);
             var readArray = new byte[param.Length];
             readBuffer = new byte[param.Length];
             if (param.Length != 0)
@@ -161,9 +244,7 @@ namespace OneDevice.Master.IoLink.Products
                 param.Length = Convert.ToByte(writeBuffer.Length);
                 for (var i = 0; i < writeBuffer.Length; i++)
                     param.Result[i] = writeBuffer[i];
-                StopProcessDataAnnouncer();
-                status = IOL_WriteReq(_handle, (uint)SensorPortNumber, ref param);
-                //StartProcessDataAnnouncer();
+                lock (_dllLock) status = IOL_WriteReq(_handle, (uint)SensorPortNumber, ref param);
             }
 
             /***Assign values...****/
@@ -191,7 +272,8 @@ namespace OneDevice.Master.IoLink.Products
             portConfig.InputLength = 32;
             portConfig.OutputLength = 32;
 
-            var status = IOL_SetPortConfig(_handle, (uint)SensorPortNumber, ref portConfig);
+            int status;
+            lock (_dllLock) status = IOL_SetPortConfig(_handle, (uint)SensorPortNumber, ref portConfig);
             return (t_eInternal_Return_Codes)status;
         }
 
@@ -214,7 +296,7 @@ namespace OneDevice.Master.IoLink.Products
             _portConfig.InputLength = 32;
             _portConfig.OutputLength = 32;
 
-            status = IOL_SetPortConfig(_handle, mDevicePort, ref _portConfig);
+            lock (_dllLock) status = IOL_SetPortConfig(_handle, mDevicePort, ref _portConfig);
             return GetErrorMessage(status);
         }
 
@@ -253,7 +335,8 @@ namespace OneDevice.Master.IoLink.Products
             portConfig.InputLength = 32;
             portConfig.OutputLength = 32;
 
-            var status = IOL_SetPortConfig(_handle, (uint)SensorPortNumber, ref portConfig);
+            int status;
+            lock (_dllLock) status = IOL_SetPortConfig(_handle, (uint)SensorPortNumber, ref portConfig);
             return (t_eInternal_Return_Codes)status;
         }
         private ushort _processDataIndex { get; set; }
@@ -274,14 +357,14 @@ namespace OneDevice.Master.IoLink.Products
 
         public t_eInternal_Return_Codes SetCommand(t_eCommands command)
         {
-            StopProcessDataAnnouncer();            
+            // Not implemented for this master. (It used to stop process-data polling without restarting it.)
             return t_eInternal_Return_Codes.RETURN_OK;
         }
 
         public t_eInternal_Return_Codes GetSensorStatus(out uint sensorStatus)
         {
             sensorStatus = 0;
-            return (t_eInternal_Return_Codes)IOL_GetSensorStatus(_handle, (uint)SensorPortNumber, ref sensorStatus);
+            lock (_dllLock) return (t_eInternal_Return_Codes)IOL_GetSensorStatus(_handle, (uint)SensorPortNumber, ref sensorStatus);
         }
 
         public t_eInternal_Return_Codes GetSensorStatus(out bool isConnected, out bool isEvent, out bool aIsPdValid,
@@ -310,7 +393,8 @@ namespace OneDevice.Master.IoLink.Products
             {
                 var eventData = new TEvent();
 
-                var result = IOL_ReadEvent(_handle, ref eventData, ref sensorStatus);
+                int result;
+                lock (_dllLock) result = IOL_ReadEvent(_handle, ref eventData, ref sensorStatus);
 
                 if (result == (int)t_eInternal_Return_Codes.RETURN_OK)
                 {
@@ -367,11 +451,10 @@ namespace OneDevice.Master.IoLink.Products
             IntPtr processDataPtr = Marshal.AllocHGlobal((int)maxLength);
             try
             {
-                if (ProcessDataReadDelayMs > 0)
-                {
-                    Tools.Wait(ProcessDataReadDelayMs);
-                }
-                var result = IOL_ReadInputs(_handle, (uint)SensorPortNumber, processDataPtr, ref length, ref status);
+                // The poll interval (ProcessDataReadDelayMs) is applied by the poll loop between reads, not here:
+                // sleeping inside the DLL lock would block parameter access.
+                int result;
+                lock (_dllLock) result = IOL_ReadInputs(_handle, (uint)SensorPortNumber, processDataPtr, ref length, ref status);
                 if (result == 0 && length > 0)
                 {
                     pData = new byte[length];
@@ -404,7 +487,8 @@ namespace OneDevice.Master.IoLink.Products
             try
             {
                 Marshal.Copy(pData, 0, processDataPtr, (int)length);
-                var status = IOL_WriteOutputs(_handle, (uint)SensorPortNumber, processDataPtr, length);
+                int status;
+                lock (_dllLock) status = IOL_WriteOutputs(_handle, (uint)SensorPortNumber, processDataPtr, length);
                 return (t_eInternal_Return_Codes)status;
             }
             catch (Exception ex)
