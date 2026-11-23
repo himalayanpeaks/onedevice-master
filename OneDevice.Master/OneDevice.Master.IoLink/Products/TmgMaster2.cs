@@ -257,17 +257,19 @@ namespace OneDevice.Master.IoLink.Products
 
         public int SensorPortNumber { get; set; }
 
+        /// <summary>
+        ///     Configures the port with the given mode details (cycle time or SIO details), Data Storage configuration and
+        ///     IO-Link revision (CRID). Use <see cref="t_eDsConfigureCommands.DS_CFG_DISABLED" /> to switch the master's
+        ///     Data Storage off for this port.
+        /// </summary>
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, t_ePortModeDetails portDetails, t_eDsConfigureCommands dsConfigure,
             t_eIoLinkVersion crid)
         {
             var portConfig = new TPortConfiguration();
-            portConfig.PortModeDetails = 33;
+            portConfig.PortModeDetails = (byte)portDetails;
             portConfig.TargetMode = (byte)mode;
-            if (_mIoLinkDeviceVersion == t_eIoLinkVersion.VERSION_1_0)
-                portConfig.CRID = 0x10;
-            if (_mIoLinkDeviceVersion == t_eIoLinkVersion.VERSION_1_1)
-                portConfig.CRID = 0x11;
-            portConfig.DSConfigure = (byte)t_eDsConfigureCommands.DS_CFG_ENABLED;
+            portConfig.CRID = (byte)crid;
+            portConfig.DSConfigure = (byte)dsConfigure;
             portConfig.InspectionLevel = (byte)t_eValidationMode.SM_VALIDATION_MODE_NONE;
             portConfig.InputLength = 32;
             portConfig.OutputLength = 32;
@@ -308,10 +310,31 @@ namespace OneDevice.Master.IoLink.Products
         }
 
         public UInt32 mDevicePort = 0;
+        /// <summary>
+        ///     Current mode and sensor state of the port (IOL_GetMode). <paramref name="aSensorState" />:
+        ///     0x00 = disconnected, 0x80 = PREOPERATE, 0x40 = wrong sensor, 0xFF = OPERATE (only meaningful in IO-Link mode).
+        /// </summary>
         public t_eInternal_Return_Codes GetMode(out string aComPort, out byte[] aDeviceId, out byte[] aVendorId,
             out byte[] aFunctionId, out byte aActualMode, out byte aSensorState, out byte aMasterCycle, out byte aBaudRate)
         {
-            throw new NotImplementedException();
+            var info = new TInfo
+            {
+                COM = new char[10],
+                DeviceID = new byte[3],
+                VendorID = new byte[2],
+                FunctionID = new byte[2]
+            };
+            int status;
+            lock (_dllLock) status = IOL_GetMode(_handle, (uint)SensorPortNumber, ref info);
+            aComPort = new string(info.COM ?? Array.Empty<char>()).TrimEnd('\0');
+            aDeviceId = info.DeviceID ?? new byte[3];
+            aVendorId = info.VendorID ?? new byte[2];
+            aFunctionId = info.FunctionID ?? new byte[2];
+            aActualMode = info.ActualMode;
+            aSensorState = info.SensorState;
+            aMasterCycle = info.MasterCycle;
+            aBaudRate = info.CurrentBaudrate;
+            return GetErrorMessage(status);
         }
 
         public t_eInternal_Return_Codes GetMasterInfo(out string version, out byte major, out byte minor, out byte build)
