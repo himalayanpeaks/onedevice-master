@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\OneDevice.Master.IoLink\OneDevice.Master.IoLink.csproj" />
+    <ProjectReference Include="..\OneDevice.Master.CanOpen\OneDevice.Master.CanOpen.csproj" />
   </ItemGroup>
 
 </Project>

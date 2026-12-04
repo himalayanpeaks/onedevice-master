@@ -172,9 +172,17 @@ namespace OneDevice.Master.Abstract
 
         public int WriteParameterToSensor(string name, string value)
         {
-            if (DataConverter.ConvertTo<BasicVariable>(value, out var toWriteValue) == true)
-                return WriteParameterToSensor(name, toWriteValue);
-            return (int)DataConverter.DataError.InValidData;
+            // Was: converted the value text into a BasicVariable, which always failed, so nothing was ever written.
+            var parameter = FindParam(name);
+            if (parameter == null)
+            {
+                Log.Error("Parameter not found: " + name);
+                return (int)Contracts.Definition.Error.ParameterNotFound;
+            }
+
+            if (!TrySetVariableValue(parameter, value))
+                return (int)DataConverter.DataError.InValidData;
+            return WriteParam(parameter);
         }
 
         public int WriteParameterToSensor<T>(string name, T value)

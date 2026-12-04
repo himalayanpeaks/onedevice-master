@@ -1,4 +1,4 @@
-using DeviceDescriptor.Factory;
+﻿using DeviceDescriptor.Factory;
 using DeviceDescriptor.IoLink.Source;
 using Microsoft.Extensions.Configuration;
 using OneDevice.Master.Factory;
@@ -13,6 +13,14 @@ namespace OneDevice.Master.Example
         static void Main(string[] args)
         {
             ConfigureLogging();
+
+            // "dotnet run -- can [adapter@bitrate] [path.eds] [node-id]": CANopen on an Ixxat adapter.
+            if (args.Length > 0 && args[0].Equals("can", StringComparison.OrdinalIgnoreCase))
+            {
+                if (OperatingSystem.IsWindowsVersionAtLeast(7)) CanOpenExample.Run(args[1..]);
+                else Log.Error("The Ixxat VCI driver is only available on Windows.");
+                return;
+            }
 
             var config = new ConfigurationBuilder().AddJsonFile("appsettings.local.json", optional: false).Build();
             string baseUrl = config["IODDFinder:Test:BaseUrl"]!;

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageIcon>icon.png</PackageIcon>
+    <Description>CANopen master for OneDevice: SDO, NMT, heartbeat, EMCY and TPDOs over an Ixxat CAN adapter. The selected channel is the node-ID.</Description>
+    <!-- New package: no published baseline to validate against yet. -->
+    <EnablePackageValidation>false</EnablePackageValidation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DeviceDescriptor.CanOpen" Version="4.6.0" />
+    <PackageReference Include="Ixxat.Vci4" Version="4.1.13" />
+    <PackageReference Include="Serilog" Version="4.3.1" />
+    <None Include="icon.png" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OneDevice.Master.CanOpen.UnitTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OneDevice.Master.Abstract\OneDevice.Master.Abstract.csproj" />
+  </ItemGroup>
+
+</Project>

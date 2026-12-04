@@ -1,8 +1,9 @@
-using DeviceDescriptor.IoLink;
+﻿using DeviceDescriptor.IoLink;
 using OneDevice.Framework.Libs.Validator;
 using OneDevice.Master.Abstract.Contracts;
 using OneDevice.Master.IoLink;
 using OneDevice.Master.IoLink.Products;
+using OneDevice.Master.CanOpen.Products;
 
 namespace OneDevice.Master.Factory
 {
@@ -11,6 +12,11 @@ namespace OneDevice.Master.Factory
         TmgMaster2 = 0,
         /// <summary>Comtrol Ethernet IO-Link master (OPC UA + REST), see <see cref="IoLink.Products.Comtrol.ComtrolMaster" />.</summary>
         ComtrolMaster = 1,
+        /// <summary>
+        ///     CANopen master on an Ixxat CAN adapter, see <see cref="CanOpen.Products.CanOpenMaster" />. The selected
+        ///     channel (SelectSensorAtPort) is the node-ID.
+        /// </summary>
+        IxxatCanOpen = 2,
     }
     public class MasterFactory
     {
@@ -29,5 +35,20 @@ namespace OneDevice.Master.Factory
             }
             return null;
         }
+
+        /// <summary>
+        ///     CANopen master: the HAL (usually a <see cref="CanOpenMaster" />) and, optionally, the node's EDS to read and
+        ///     write parameters by name. Init string of Connect: "&lt;adapter hardware ID or index&gt;@&lt;bit rate&gt;",
+        ///     e.g. "HW123456@250k".
+        /// </summary>
+        public static IMaster? CreateCommonMaster(MasterType masterType, ICanOpenMasterHAL deviceHAL,
+            DeviceDescriptor.CanOpen.Descriptor? descriptor = null, IValidator? validator = null)
+            => CreateCanOpenMaster(masterType, deviceHAL, descriptor, validator);
+
+        public static CanOpen.Device? CreateCanOpenMaster(MasterType masterType, ICanOpenMasterHAL deviceHAL,
+            DeviceDescriptor.CanOpen.Descriptor? descriptor = null, IValidator? validator = null) =>
+            masterType == MasterType.IxxatCanOpen
+                ? new CanOpen.Device("master", validator ?? new CanConnectionValidator(), deviceHAL, descriptor)
+                : null;
     }
 }
