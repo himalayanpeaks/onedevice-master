@@ -50,19 +50,22 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
 
         // ---------------------------------------------------------------- master / port
 
-        public RestResult GetMasterIdentification() => Get($"{_basePath}/masters/{_masterNumber}/identification");
+        public Task<RestResult> GetMasterIdentificationAsync(CancellationToken ct = default)
+            => GetAsync($"{_basePath}/masters/{_masterNumber}/identification", ct);
 
-        public RestResult GetPortStatus(int port) => Get($"{PortPath(port)}/status");
+        public Task<RestResult> GetPortStatusAsync(int port, CancellationToken ct = default)
+            => GetAsync($"{PortPath(port)}/status", ct);
 
-        public RestResult GetPortConfiguration(int port) => Get($"{PortPath(port)}/configuration");
+        public Task<RestResult> GetPortConfigurationAsync(int port, CancellationToken ct = default)
+            => GetAsync($"{PortPath(port)}/configuration", ct);
 
-        public RestResult SetPortConfiguration(int port, JsonObject configuration)
-            => Send(HttpMethod.Post, $"{PortPath(port)}/configuration", configuration);
+        public Task<RestResult> SetPortConfigurationAsync(int port, JsonObject configuration, CancellationToken ct = default)
+            => SendAsync(HttpMethod.Post, $"{PortPath(port)}/configuration", configuration, ct);
 
         /// <summary>Device alias of the device at <paramref name="port" /> (falls back to "master{m}port{p}").</summary>
-        public string ResolveDeviceAlias(int port)
+        public async Task<string> ResolveDeviceAliasAsync(int port, CancellationToken ct = default)
         {
-            var result = Get($"{_basePath}/devices");
+            var result = await GetAsync($"{_basePath}/devices", ct).ConfigureAwait(false);
             if (result.IsOk && result.Body is JsonArray devices)
                 foreach (var device in devices)
                 {
@@ -78,18 +81,20 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
 
         // ---------------------------------------------------------------- device
 
-        public RestResult ReadParameter(string alias, ushort index, byte subIndex)
-            => Get($"{ParameterPath(alias, index, subIndex)}?format=byteArray");
+        public Task<RestResult> ReadParameterAsync(string alias, ushort index, byte subIndex, CancellationToken ct = default)
+            => GetAsync($"{ParameterPath(alias, index, subIndex)}?format=byteArray", ct);
 
-        public RestResult WriteParameter(string alias, ushort index, byte subIndex, byte[] data)
-            => Send(HttpMethod.Post, $"{ParameterPath(alias, index, subIndex)}?format=byteArray",
-                new JsonObject { ["value"] = ToJsonArray(data) });
+        public Task<RestResult> WriteParameterAsync(string alias, ushort index, byte subIndex, byte[] data,
+            CancellationToken ct = default)
+            => SendAsync(HttpMethod.Post, $"{ParameterPath(alias, index, subIndex)}?format=byteArray",
+                new JsonObject { ["value"] = ToJsonArray(data) }, ct);
 
-        public RestResult ReadProcessData(string alias) => Get($"{DevicePath(alias)}/processdata/value?format=byteArray");
+        public Task<RestResult> ReadProcessDataAsync(string alias, CancellationToken ct = default)
+            => GetAsync($"{DevicePath(alias)}/processdata/value?format=byteArray", ct);
 
-        public RestResult WriteProcessData(string alias, byte[] data)
-            => Send(HttpMethod.Post, $"{DevicePath(alias)}/processdata/value?format=byteArray",
-                new JsonObject { ["pdOut"] = new JsonObject { ["valid"] = true, ["value"] = ToJsonArray(data) } });
+        public Task<RestResult> WriteProcessDataAsync(string alias, byte[] data, CancellationToken ct = default)
+            => SendAsync(HttpMethod.Post, $"{DevicePath(alias)}/processdata/value?format=byteArray",
+                new JsonObject { ["pdOut"] = new JsonObject { ["valid"] = true, ["value"] = ToJsonArray(data) } }, ct);
 
         private string ParameterPath(string alias, ushort index, byte subIndex)
             => subIndex == 0
@@ -139,18 +144,21 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             return array;
         }
 
-        private RestResult Get(string path) => Send(HttpMethod.Get, path, null);
+        private Task<RestResult> GetAsync(string path, CancellationToken ct) => SendAsync(HttpMethod.Get, path, null, ct);
 
-        private RestResult Send(HttpMethod method, string path, JsonNode? body)
+        /// <summary>
+        ///     One request. Cancelling <paramref name="ct" /> aborts it and throws <see cref="OperationCanceledException" />;
+        ///     the HTTP timeout and network errors are a <see cref="RestOutcome.CommunicationError" />.
+        /// </summary>
+        private async Task<RestResult> SendAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct)
         {
             try
             {
                 using var request = new HttpRequestMessage(method, path);
                 if (body != null)
                     request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-                using var response = _http.Send(request);
-                using var reader = new StreamReader(response.Content.ReadAsStream());
-                var text = reader.ReadToEnd();
+                using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+                var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 JsonNode? json = null;
                 if (!string.IsNullOrWhiteSpace(text))
                     try { json = JsonNode.Parse(text); } catch { /* not JSON */ }
@@ -169,7 +177,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     ? new RestResult(RestOutcome.NotSupported, json, 0, message)
                     : new RestResult(RestOutcome.CommunicationError, json, 0, message);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("REST {Method} {Path} failed: {Error}", method, path, ex.Message);
                 return new RestResult(RestOutcome.CommunicationError, null, 0, ex.Message);

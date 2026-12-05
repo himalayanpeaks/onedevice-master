@@ -25,7 +25,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
     ///         number used by the master.
     ///     </para>
     /// </remarks>
-    public class LiftEthernetMaster : DataTunnel<InternalDataHAL>, IMasterHAL
+    public class LiftEthernetMaster : DataTunnel<InternalDataHAL>, IMasterHALAsync
     {
         public const int DefaultNumberOfPorts = 2;
 
@@ -115,6 +115,10 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         // ---------------------------------------------------------------- connection
 
         public OneDevice.Module.Definition.ConnectionError Open(string initString, IValidator validator)
+            => SyncOverAsync.Run(OpenAsync(initString, validator));
+
+        public async Task<OneDevice.Module.Definition.ConnectionError> OpenAsync(string initString, IValidator validator,
+            CancellationToken ct = default)
         {
             Close();
             var match = validator.ValidationRegex.Match(initString);
@@ -133,7 +137,16 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             var basePath = "/" + RestBasePath.Trim('/') + "/";
             _rest = new LiftEthernetRestClient(new UriBuilder("http", _host, port, basePath).Uri, RestTimeout, _handler);
 
-            var ident = _rest.GetMasterIdentification();
+            LiftRestResult<MasterIdentificationDto> ident;
+            try
+            {
+                ident = await _rest.GetMasterIdentificationAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Close();
+                throw;
+            }
             if (!ident.IsOk || ident.Value == null)
             {
                 Log.Error("Lift Ethernet master {Host}:{Port}: REST API not reachable ({Outcome} {Message})", _host,
@@ -147,7 +160,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
                 $"{ident.Value.VendorName} {ident.Value.ProductName} {ident.Value.FirmwareRevision}".Trim();
 
             // Start the event log at "now": events from before Open are not reported.
-            var events = _rest.GetEvents(int.MaxValue, 1);
+            var events = await _rest.GetEventsAsync(int.MaxValue, 1, ct).ConfigureAwait(false);
             _lastEventSequence = events.IsOk && events.Value != null ? events.Value.LastSequence : 0;
 
             Log.Information("Lift Ethernet master {Host}:{Port}: connected ({Master}, {Ports} ports)", _host, port,
@@ -300,7 +313,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             {
                 for (var page = 0; page < 8; page++) // at most 8 x 32 events per poll
                 {
-                    var result = rest.GetEvents(_lastEventSequence, 32);
+                    var result = SyncOverAsync.Run(rest.GetEventsAsync(_lastEventSequence, 32));
                     if (!result.IsOk || result.Value == null) return;
                     var reply = result.Value;
 
@@ -327,12 +340,16 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         // ---------------------------------------------------------------- sensor connection / port mode
 
         public t_eInternal_Return_Codes ConnectSensorWithMaster(t_eTargetMode mode = t_eTargetMode.SM_MODE_IOLINK_OPERATE)
+            => SyncOverAsync.Run(ConnectSensorWithMasterAsync(mode));
+
+        public async Task<t_eInternal_Return_Codes> ConnectSensorWithMasterAsync(
+            t_eTargetMode mode = t_eTargetMode.SM_MODE_IOLINK_OPERATE, CancellationToken ct = default)
         {
-            var err = SetMode(mode);
+            var err = await ConfigurePortAsync(mode, null, null, ct).ConfigureAwait(false);
             if (err != t_eInternal_Return_Codes.RETURN_OK || !IsIoLinkMode(mode))
                 return err;
-            return WaitForDeviceState(mode is t_eTargetMode.SM_MODE_IOLINK_PREOP
-                or t_eTargetMode.SM_MODE_IOLINK_PREOP_FALLBACK);
+            return await WaitForDeviceStateAsync(mode is t_eTargetMode.SM_MODE_IOLINK_PREOP
+                or t_eTargetMode.SM_MODE_IOLINK_PREOP_FALLBACK, ct).ConfigureAwait(false);
         }
 
         public t_eInternal_Return_Codes DisconnectSensorFromMaster()
@@ -342,10 +359,10 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         }
 
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode)
-            => ConfigurePort(mode, null, null);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, null, null, default));
 
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, uint cycleTimeInMicroSec)
-            => ConfigurePort(mode, cycleTimeInMicroSec, null);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, cycleTimeInMicroSec, null, default));
 
         /// <summary>
         ///     Sets the port mode. <paramref name="dsConfigure" /> = <see cref="t_eDsConfigureCommands.DS_CFG_DISABLED" />
@@ -354,11 +371,16 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         /// </summary>
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, t_ePortModeDetails portDetails,
             t_eDsConfigureCommands dsConfigure, t_eIoLinkVersion crid)
-            => ConfigurePort(mode, null, dsConfigure);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, null, dsConfigure, default));
+
+        /// <inheritdoc cref="SetMode(t_eTargetMode, t_ePortModeDetails, t_eDsConfigureCommands, t_eIoLinkVersion)" />
+        public Task<t_eInternal_Return_Codes> SetModeAsync(t_eTargetMode mode, t_ePortModeDetails portDetails,
+            t_eDsConfigureCommands dsConfigure, t_eIoLinkVersion crid, CancellationToken ct = default)
+            => ConfigurePortAsync(mode, null, dsConfigure, ct);
 
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, uint cycleTimeInMicroSec,
             t_eDsConfigureCommands dsConfigure, t_eIoLinkVersion crid, byte aInputLength, byte outputLength)
-            => ConfigurePort(mode, cycleTimeInMicroSec, dsConfigure);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, cycleTimeInMicroSec, dsConfigure, default));
 
         internal static bool IsIoLinkMode(t_eTargetMode mode) => mode is t_eTargetMode.SM_MODE_IOLINK_OPERATE
             or t_eTargetMode.SM_MODE_IOLINK_PREOP or t_eTargetMode.SM_MODE_IOLINK_OPER_FALLBACK
@@ -382,8 +404,8 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             _ => 0
         };
 
-        private t_eInternal_Return_Codes ConfigurePort(t_eTargetMode mode, uint? cycleTimeInMicroSec,
-            t_eDsConfigureCommands? dsConfigure)
+        private async Task<t_eInternal_Return_Codes> ConfigurePortAsync(t_eTargetMode mode, uint? cycleTimeInMicroSec,
+            t_eDsConfigureCommands? dsConfigure, CancellationToken ct)
         {
             var rest = _rest;
             if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
@@ -395,7 +417,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
                 CycleTimeUs = cycleTimeInMicroSec,
                 ValidationAndBackup = dsConfigure == t_eDsConfigureCommands.DS_CFG_DISABLED ? "NO_CHECK" : null
             };
-            var result = rest.SetPortConfiguration(PhysicalPort, config);
+            var result = await rest.SetPortConfigurationAsync(PhysicalPort, config, ct).ConfigureAwait(false);
             if (!result.IsOk)
             {
                 Log.Error("Lift Ethernet port {Port}: setting mode {Mode} failed: {Outcome} {Message}", PhysicalPort,
@@ -406,14 +428,18 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             return t_eInternal_Return_Codes.RETURN_OK;
         }
 
-        private t_eInternal_Return_Codes WaitForDeviceState(bool preoperateIsEnough)
+        private async Task<t_eInternal_Return_Codes> WaitForDeviceStateAsync(bool preoperateIsEnough,
+            CancellationToken ct)
         {
             var deadline = DateTime.UtcNow + OperateTimeout;
             string? lastStatus = null;
             DateTime? noDeviceSince = null;
             while (true)
             {
-                var status = _rest?.GetPortStatus(PhysicalPort);
+                var rest = _rest;
+                LiftRestResult<PortStatusDto>? status = rest == null
+                    ? null
+                    : await rest.GetPortStatusAsync(PhysicalPort, ct).ConfigureAwait(false);
                 if (status is { IsOk: true, Value: not null })
                 {
                     lastStatus = status.Value.Value.StatusInfo;
@@ -434,7 +460,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
                 else if (status == null || status.Value.Outcome == LiftRestOutcome.CommunicationError)
                     return t_eInternal_Return_Codes.RETURN_CONNECTION_LOST;
                 if (DateTime.UtcNow >= deadline) break;
-                Thread.Sleep(200);
+                await Task.Delay(200, ct).ConfigureAwait(false);
             }
             Log.Warning("Lift Ethernet port {Port}: device not in OPERATE after {Timeout} (status {Status})",
                 PhysicalPort, OperateTimeout, lastStatus);
@@ -467,32 +493,42 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         public t_eInternal_Return_Codes GetMode(out string aComPort, out byte[] aDeviceId, out byte[] aVendorId,
             out byte[] aFunctionId, out byte aActualMode, out byte aSensorState, out byte aMasterCycle, out byte aBaudRate)
         {
-            aComPort = _host;
-            aDeviceId = new byte[3];
-            aVendorId = new byte[2];
-            aFunctionId = new byte[2];
-            aActualMode = 0;
-            aSensorState = 0;
-            aMasterCycle = 0;
-            aBaudRate = 0;
+            var r = SyncOverAsync.Run(GetModeAsync());
+            aComPort = r.ComPort;
+            aDeviceId = r.DeviceId;
+            aVendorId = r.VendorId;
+            aFunctionId = r.FunctionId;
+            aActualMode = r.ActualMode;
+            aSensorState = r.SensorState;
+            aMasterCycle = r.MasterCycle;
+            aBaudRate = r.BaudRate;
+            return r.Status;
+        }
 
+        /// <inheritdoc cref="GetMode" />
+        public async Task<PortModeResult> GetModeAsync(CancellationToken ct = default)
+        {
+            var result = new PortModeResult(t_eInternal_Return_Codes.RETURN_OK, _host, new byte[3], new byte[2],
+                new byte[2], 0, 0, 0, 0);
             var rest = _rest;
-            if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-            var status = rest.GetPortStatus(PhysicalPort);
-            if (!status.IsOk || status.Value == null) return ToReturnCode(status.Outcome);
+            if (rest == null) return result with { Status = t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE };
+            var status = await rest.GetPortStatusAsync(PhysicalPort, ct).ConfigureAwait(false);
+            if (!status.IsOk || status.Value == null) return result with { Status = ToReturnCode(status.Outcome) };
 
             var s = status.Value;
-            aSensorState = ToSensorState(s.StatusInfo);
-            if (s.TransmissionRate is { Length: 4 } rate && rate.StartsWith("COM"))
-                aBaudRate = (byte)(rate[3] - '0');
-            aMasterCycle = s.MasterCycleTimeUs > 0 ? EncodeCycleTime(s.MasterCycleTimeUs) : (byte)0;
-            aVendorId = [(byte)(s.VendorId >> 8), (byte)s.VendorId];
-            aDeviceId = [(byte)(s.DeviceId >> 16), (byte)(s.DeviceId >> 8), (byte)s.DeviceId];
+            result = result with
+            {
+                SensorState = ToSensorState(s.StatusInfo),
+                BaudRate = s.TransmissionRate is { Length: 4 } rate && rate.StartsWith("COM") ? (byte)(rate[3] - '0') : (byte)0,
+                MasterCycle = s.MasterCycleTimeUs > 0 ? EncodeCycleTime(s.MasterCycleTimeUs) : (byte)0,
+                VendorId = [(byte)(s.VendorId >> 8), (byte)s.VendorId],
+                DeviceId = [(byte)(s.DeviceId >> 16), (byte)(s.DeviceId >> 8), (byte)s.DeviceId]
+            };
 
-            var config = rest.GetPortConfiguration(PhysicalPort);
+            var config = await rest.GetPortConfigurationAsync(PhysicalPort, ct).ConfigureAwait(false);
             if (config.IsOk)
-                aActualMode = FromRestMode(config.Value?.Mode);
-            return t_eInternal_Return_Codes.RETURN_OK;
+                result = result with { ActualMode = FromRestMode(config.Value?.Mode) };
+            return result;
         }
 
         public t_eInternal_Return_Codes GetMasterInfo(out string version, out byte major, out byte minor, out byte build)
@@ -501,7 +537,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             major = minor = build = 0;
             var rest = _rest;
             if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-            var result = rest.GetGatewayIdentification();
+            var result = SyncOverAsync.Run(rest.GetGatewayIdentificationAsync());
             if (!result.IsOk || result.Value == null) return ToReturnCode(result.Outcome);
 
             var g = result.Value;
@@ -526,20 +562,26 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
 
         public t_eInternal_Return_Codes GetSensorStatus(out uint sensorStatus)
         {
-            sensorStatus = 0;
-            var rest = _rest;
-            if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-            var status = rest.GetPortStatus(PhysicalPort);
-            if (!status.IsOk || status.Value == null) return ToReturnCode(status.Outcome);
+            var r = SyncOverAsync.Run(GetSensorStatusAsync());
+            sensorStatus = r.SensorStatus;
+            return r.Status;
+        }
 
-            sensorStatus = StatusStateKnown;
+        public async Task<SensorStatusResult> GetSensorStatusAsync(CancellationToken ct = default)
+        {
+            var rest = _rest;
+            if (rest == null) return new SensorStatusResult(t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE, 0);
+            var status = await rest.GetPortStatusAsync(PhysicalPort, ct).ConfigureAwait(false);
+            if (!status.IsOk || status.Value == null) return new SensorStatusResult(ToReturnCode(status.Outcome), 0);
+
+            var sensorStatus = StatusStateKnown;
             if (status.Value.StatusInfo == "OPERATE")
                 sensorStatus |= StatusConnected;
             if (status.Value.PdInValid)
                 sensorStatus |= StatusPdValid;
             if (_events.TryGetValue(PhysicalPort, out var q) && !q.IsEmpty)
                 sensorStatus |= StatusEventAvailable;
-            return t_eInternal_Return_Codes.RETURN_OK;
+            return new SensorStatusResult(t_eInternal_Return_Codes.RETURN_OK, sensorStatus);
         }
 
         public t_eInternal_Return_Codes GetSensorStatus(out bool isConnected, out bool isEvent, out bool aIsPdValid,
@@ -558,38 +600,53 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         public t_eInternal_Return_Codes ReadRecord(ushort index, byte subIndex, out byte[] readBuffer,
             out byte readBufferLength, out byte errorCode, out byte additionalCode)
         {
-            readBuffer = [];
-            readBufferLength = 0;
-            errorCode = additionalCode = 0;
-            var rest = _rest;
-            if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
+            var r = SyncOverAsync.Run(ReadRecordAsync(index, subIndex));
+            readBuffer = r.Data;
+            readBufferLength = (byte)Math.Min(r.Data.Length, byte.MaxValue);
+            errorCode = r.ErrorCode;
+            additionalCode = r.AdditionalCode;
+            return r.Status;
+        }
 
-            var result = rest.ReadParameter(PhysicalPort, index, subIndex);
-            if (result.IsOk)
-                readBuffer = result.Value ?? [];
-            errorCode = (byte)(result.IoLinkErrorCode >> 8);
-            additionalCode = (byte)result.IoLinkErrorCode;
-            readBufferLength = (byte)Math.Min(readBuffer.Length, byte.MaxValue);
+        public async Task<RecordReadResult> ReadRecordAsync(ushort index, byte subIndex, CancellationToken ct = default)
+        {
+            var rest = _rest;
+            if (rest == null) return new RecordReadResult(t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE, [], 0, 0);
+
+            var port = PhysicalPort;
+            var result = await rest.ReadParameterAsync(port, index, subIndex, ct).ConfigureAwait(false);
+            var data = result.IsOk ? result.Value ?? [] : [];
+            var errorCode = (byte)(result.IoLinkErrorCode >> 8);
+            var additionalCode = (byte)result.IoLinkErrorCode;
             var err = ToReturnCode(result.Outcome);
-            Log.Information($"Read record port {PhysicalPort}, index {index}, subindex {subIndex}: status {err}, " +
-                            $"error code 0x{errorCode:X2}, additional code 0x{additionalCode:X2}, data length {readBuffer.Length}");
-            return err;
+            Log.Information($"Read record port {port}, index {index}, subindex {subIndex}: status {err}, " +
+                            $"error code 0x{errorCode:X2}, additional code 0x{additionalCode:X2}, data length {data.Length}");
+            return new RecordReadResult(err, data, errorCode, additionalCode);
         }
 
         public t_eInternal_Return_Codes WriteRecord(ushort index, byte subIndex, byte[] writeBuffer, out byte errorCode,
             out byte additionalCode)
         {
-            errorCode = additionalCode = 0;
-            var rest = _rest;
-            if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
+            var r = SyncOverAsync.Run(WriteRecordAsync(index, subIndex, writeBuffer));
+            errorCode = r.ErrorCode;
+            additionalCode = r.AdditionalCode;
+            return r.Status;
+        }
 
-            var result = rest.WriteParameter(PhysicalPort, index, subIndex, writeBuffer);
-            errorCode = (byte)(result.IoLinkErrorCode >> 8);
-            additionalCode = (byte)result.IoLinkErrorCode;
+        public async Task<RecordWriteResult> WriteRecordAsync(ushort index, byte subIndex, byte[] writeBuffer,
+            CancellationToken ct = default)
+        {
+            var rest = _rest;
+            if (rest == null) return new RecordWriteResult(t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE, 0, 0);
+
+            var port = PhysicalPort;
+            var result = await rest.WriteParameterAsync(port, index, subIndex, writeBuffer, ct).ConfigureAwait(false);
+            var errorCode = (byte)(result.IoLinkErrorCode >> 8);
+            var additionalCode = (byte)result.IoLinkErrorCode;
             var err = ToReturnCode(result.Outcome);
-            Log.Information($"Write record port {PhysicalPort}, index {index}, subindex {subIndex}: status {err}, " +
+            Log.Information($"Write record port {port}, index {index}, subindex {subIndex}: status {err}, " +
                             $"error code 0x{errorCode:X2}, additional code 0x{additionalCode:X2}, data length {writeBuffer.Length}");
-            return err;
+            return new RecordWriteResult(err, errorCode, additionalCode);
         }
 
         internal static t_eInternal_Return_Codes ToReturnCode(LiftRestOutcome outcome) => outcome switch
@@ -621,7 +678,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
                 pData = [];
                 return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
             }
-            var result = rest.ReadProcessDataIn(PhysicalPort);
+            var result = SyncOverAsync.Run(rest.ReadProcessDataInAsync(PhysicalPort));
             if (!result.IsOk || result.Value == null)
             {
                 pData = [];
@@ -639,7 +696,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             status = 0;
             var rest = _rest;
             if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-            var result = rest.ReadProcessDataOut(PhysicalPort);
+            var result = SyncOverAsync.Run(rest.ReadProcessDataOutAsync(PhysicalPort));
             if (!result.IsOk || result.Value == null) return ToReturnCode(result.Outcome);
             pData = LiftEthernetRestClient.ToBytes(result.Value.Value);
             length = (uint)pData.Length;
@@ -652,7 +709,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             var rest = _rest;
             if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
             var data = (pData ?? []).Take((int)Math.Min(length, (uint)(pData?.Length ?? 0))).ToArray();
-            return ToReturnCode(rest.WriteProcessDataOut(PhysicalPort, data).Outcome);
+            return ToReturnCode(SyncOverAsync.Run(rest.WriteProcessDataOutAsync(PhysicalPort, data)).Outcome);
         }
 
         public t_eInternal_Return_Codes ProcessDataTransfer(ref byte[] pDataOut, uint lengthOut, ref byte[] pDataIn,

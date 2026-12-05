@@ -31,7 +31,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
     ///         physical port number used by the master.
     ///     </para>
     /// </remarks>
-    public class ComtrolMaster : DataTunnel<InternalDataHAL>, IMasterHAL
+    public class ComtrolMaster : DataTunnel<InternalDataHAL>, IMasterHALAsync
     {
         public const int DefaultNumberOfPorts = 8;
 
@@ -120,6 +120,10 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         // ---------------------------------------------------------------- connection
 
         public OneDevice.Module.Definition.ConnectionError Open(string initString, IValidator validator)
+            => SyncOverAsync.Run(OpenAsync(initString, validator));
+
+        public async Task<OneDevice.Module.Definition.ConnectionError> OpenAsync(string initString, IValidator validator,
+            CancellationToken ct = default)
         {
             Close();
             var match = validator.ValidationRegex.Match(initString);
@@ -136,17 +140,27 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             lock (_aliasLock) _deviceAliases.Clear();
 
             _rest = new ComtrolRestClient(_host, RestPort, RestBasePath, MasterNumber, Username, Password, RestTimeout);
-            var restOk = _rest.GetMasterIdentification().Outcome != RestOutcome.CommunicationError;
-            if (!restOk)
-                Log.Warning("Comtrol master {Host}: REST API not reachable on port {Port}", _host, RestPort);
-
+            bool restOk;
             var opcUaOk = false;
-            if (UseOpcUa)
+            try
             {
-                _opcUa = new ComtrolOpcUaClient($"opc.tcp://{_host}:{opcUaPort}", Username, Password,
-                    AutoAcceptUntrustedCertificates);
-                opcUaOk = _opcUa.Connect();
-                _nextOpcUaReconnect = DateTime.UtcNow + OpcUaReconnectInterval;
+                restOk = (await _rest.GetMasterIdentificationAsync(ct).ConfigureAwait(false)).Outcome !=
+                         RestOutcome.CommunicationError;
+                if (!restOk)
+                    Log.Warning("Comtrol master {Host}: REST API not reachable on port {Port}", _host, RestPort);
+
+                if (UseOpcUa)
+                {
+                    _opcUa = new ComtrolOpcUaClient($"opc.tcp://{_host}:{opcUaPort}", Username, Password,
+                        AutoAcceptUntrustedCertificates);
+                    opcUaOk = await _opcUa.ConnectAsync(ct).ConfigureAwait(false);
+                    _nextOpcUaReconnect = DateTime.UtcNow + OpcUaReconnectInterval;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                Close();
+                throw;
             }
 
             if (!restOk && !opcUaOk)
@@ -287,11 +301,15 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         // ---------------------------------------------------------------- sensor connection / port mode (REST)
 
         public t_eInternal_Return_Codes ConnectSensorWithMaster(t_eTargetMode mode = t_eTargetMode.SM_MODE_IOLINK_OPERATE)
+            => SyncOverAsync.Run(ConnectSensorWithMasterAsync(mode));
+
+        public async Task<t_eInternal_Return_Codes> ConnectSensorWithMasterAsync(
+            t_eTargetMode mode = t_eTargetMode.SM_MODE_IOLINK_OPERATE, CancellationToken ct = default)
         {
-            var err = SetMode(mode);
+            var err = await ConfigurePortAsync(mode, null, null, ct).ConfigureAwait(false);
             if (err != t_eInternal_Return_Codes.RETURN_OK || !IsIoLinkMode(mode))
                 return err;
-            return WaitForDeviceOnline();
+            return await WaitForDeviceOnlineAsync(ct).ConfigureAwait(false);
         }
 
         public t_eInternal_Return_Codes DisconnectSensorFromMaster()
@@ -301,10 +319,10 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         }
 
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode)
-            => ConfigurePort(mode, null, null);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, null, null, default));
 
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, uint cycleTimeInMicroSec)
-            => ConfigurePort(mode, cycleTimeInMicroSec, null);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, cycleTimeInMicroSec, null, default));
 
         /// <summary>
         ///     Sets the port mode. <paramref name="dsConfigure" /> = <see cref="t_eDsConfigureCommands.DS_CFG_DISABLED" />
@@ -314,11 +332,16 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         /// </summary>
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, t_ePortModeDetails portDetails,
             t_eDsConfigureCommands dsConfigure, t_eIoLinkVersion crid)
-            => ConfigurePort(mode, null, dsConfigure);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, null, dsConfigure, default));
+
+        /// <inheritdoc cref="SetMode(t_eTargetMode, t_ePortModeDetails, t_eDsConfigureCommands, t_eIoLinkVersion)" />
+        public Task<t_eInternal_Return_Codes> SetModeAsync(t_eTargetMode mode, t_ePortModeDetails portDetails,
+            t_eDsConfigureCommands dsConfigure, t_eIoLinkVersion crid, CancellationToken ct = default)
+            => ConfigurePortAsync(mode, null, dsConfigure, ct);
 
         public t_eInternal_Return_Codes SetMode(t_eTargetMode mode, uint cycleTimeInMicroSec,
             t_eDsConfigureCommands dsConfigure, t_eIoLinkVersion crid, byte aInputLength, byte outputLength)
-            => ConfigurePort(mode, cycleTimeInMicroSec, dsConfigure);
+            => SyncOverAsync.Run(ConfigurePortAsync(mode, cycleTimeInMicroSec, dsConfigure, default));
 
         private static bool IsIoLinkMode(t_eTargetMode mode) => mode is t_eTargetMode.SM_MODE_IOLINK_OPERATE
             or t_eTargetMode.SM_MODE_IOLINK_PREOP or t_eTargetMode.SM_MODE_IOLINK_OPER_FALLBACK
@@ -342,16 +365,19 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             _ => 0
         };
 
-        private t_eInternal_Return_Codes ConfigurePort(t_eTargetMode mode, uint? cycleTimeInMicroSec,
-            t_eDsConfigureCommands? dsConfigure)
+        private async Task<t_eInternal_Return_Codes> ConfigurePortAsync(t_eTargetMode mode, uint? cycleTimeInMicroSec,
+            t_eDsConfigureCommands? dsConfigure, CancellationToken ct)
         {
             var rest = _rest;
             var port = PhysicalPort;
-            var current = rest?.GetPortConfiguration(port);
+            RestResult? current = rest == null
+                ? null
+                : await rest.GetPortConfigurationAsync(port, ct).ConfigureAwait(false);
 
             // Firmware without the REST API (e.g. ICE2/ICE3 EtherNet/IP): the port configuration is only readable,
             // over OPC UA. It is set in the master's web interface.
-            if (current is not { IsOk: true } && ConfigurePortOverOpcUa(mode, dsConfigure) is { } viaOpcUa)
+            if (current is not { IsOk: true } &&
+                await ConfigurePortOverOpcUaAsync(mode, dsConfigure, ct).ConfigureAwait(false) is { } viaOpcUa)
                 return viaOpcUa;
             if (rest == null || current == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
 
@@ -377,7 +403,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     config["cycleTime"] = new JsonObject { ["value"] = ms, ["unit"] = "ms" };
             }
 
-            var result = rest.SetPortConfiguration(port, config);
+            var result = await rest.SetPortConfigurationAsync(port, config, ct).ConfigureAwait(false);
             if (!result.IsOk)
             {
                 Log.Error("Comtrol port {Port}: setting mode {Mode} failed: {Outcome} {Message}", port, config["mode"],
@@ -390,20 +416,23 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             return t_eInternal_Return_Codes.RETURN_OK;
         }
 
-        private t_eInternal_Return_Codes WaitForDeviceOnline()
+        private async Task<t_eInternal_Return_Codes> WaitForDeviceOnlineAsync(CancellationToken ct)
         {
             var deadline = DateTime.UtcNow + DeviceOnlineTimeout;
             string? lastStatus = null;
             while (true)
             {
-                var status = _rest?.GetPortStatus(PhysicalPort);
+                var rest = _rest;
+                RestResult? status = rest == null
+                    ? null
+                    : await rest.GetPortStatusAsync(PhysicalPort, ct).ConfigureAwait(false);
                 if (status is { IsOk: true })
                 {
                     lastStatus = status.Value.Body?["statusInfo"]?.ToString();
                     if (lastStatus is "DEVICE_ONLINE" or "OPERATE")
                     {
                         // The device's nodes may only exist in the OPC UA address space once it is online.
-                        _opcUa?.DiscoverPorts();
+                        if (_opcUa is { } opcUa) await opcUa.DiscoverPortsAsync(ct).ConfigureAwait(false);
                         return t_eInternal_Return_Codes.RETURN_OK;
                     }
                 }
@@ -411,7 +440,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     return t_eInternal_Return_Codes.RETURN_OK; // no status available: assume success
 
                 if (DateTime.UtcNow >= deadline) break;
-                Thread.Sleep(200);
+                await Task.Delay(200, ct).ConfigureAwait(false);
             }
             Log.Warning("Comtrol port {Port}: device not online after {Timeout} (status {Status})", PhysicalPort,
                 DeviceOnlineTimeout, lastStatus);
@@ -429,9 +458,12 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         ///     when the port already is in an IO-Link mode; anything else cannot be done here. Null when the master
         ///     reports no port state over OPC UA either.
         /// </summary>
-        private t_eInternal_Return_Codes? ConfigurePortOverOpcUa(t_eTargetMode mode, t_eDsConfigureCommands? dsConfigure)
+        private async Task<t_eInternal_Return_Codes?> ConfigurePortOverOpcUaAsync(t_eTargetMode mode,
+            t_eDsConfigureCommands? dsConfigure, CancellationToken ct)
         {
-            if (_opcUa?.ReadPortState(PhysicalPort, out var portMode, out _) != OpcUaOutcome.Ok) return null;
+            if (_opcUa is not { } opcUa) return null;
+            var (outcome, portMode, _) = await opcUa.ReadPortStateAsync(PhysicalPort, ct).ConfigureAwait(false);
+            if (outcome != OpcUaOutcome.Ok) return null;
             var isIoLink = portMode?.Contains("IOLink", StringComparison.OrdinalIgnoreCase) == true;
             if (IsIoLinkMode(mode) && isIoLink && dsConfigure != t_eDsConfigureCommands.DS_CFG_DISABLED)
                 return t_eInternal_Return_Codes.RETURN_OK;
@@ -487,7 +519,8 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         }
 
         /// <summary>Identity of the connected master (OPC UA), null when it reports none.</summary>
-        public ComtrolMasterIdentity? GetIdentity() => _opcUa?.ReadMasterIdentity();
+        public ComtrolMasterIdentity? GetIdentity()
+            => _opcUa is { } opcUa ? SyncOverAsync.Run(opcUa.ReadMasterIdentityAsync()) : null;
 
         /// <summary>
         ///     Current mode and state of the port (REST). <paramref name="aSensorState" />: 0x00 = not connected,
@@ -497,51 +530,65 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         public t_eInternal_Return_Codes GetMode(out string aComPort, out byte[] aDeviceId, out byte[] aVendorId,
             out byte[] aFunctionId, out byte aActualMode, out byte aSensorState, out byte aMasterCycle, out byte aBaudRate)
         {
-            aComPort = _host;
-            aDeviceId = new byte[3];
-            aVendorId = new byte[2];
-            aFunctionId = new byte[2];
-            aActualMode = 0;
-            aSensorState = 0;
-            aMasterCycle = 0;
-            aBaudRate = 0;
+            var r = SyncOverAsync.Run(GetModeAsync());
+            aComPort = r.ComPort;
+            aDeviceId = r.DeviceId;
+            aVendorId = r.VendorId;
+            aFunctionId = r.FunctionId;
+            aActualMode = r.ActualMode;
+            aSensorState = r.SensorState;
+            aMasterCycle = r.MasterCycle;
+            aBaudRate = r.BaudRate;
+            return r.Status;
+        }
+
+        /// <inheritdoc cref="GetMode" />
+        public async Task<PortModeResult> GetModeAsync(CancellationToken ct = default)
+        {
+            var result = new PortModeResult(t_eInternal_Return_Codes.RETURN_OK, _host, new byte[3], new byte[2],
+                new byte[2], 0, 0, 0, 0);
             var rest = _rest;
-            var status = rest?.GetPortStatus(PhysicalPort);
+            RestResult? status = rest == null ? null : await rest.GetPortStatusAsync(PhysicalPort, ct).ConfigureAwait(false);
             if (status is not { IsOk: true })
             {
                 // No REST API: mode and state over OPC UA.
-                if (_opcUa?.ReadPortState(PhysicalPort, out var portMode, out var state) == OpcUaOutcome.Ok)
+                if (_opcUa is { } opcUa)
                 {
-                    aSensorState = ToSensorState(state);
-                    aActualMode = ToTargetMode(portMode);
-                    return t_eInternal_Return_Codes.RETURN_OK;
+                    var (outcome, portMode, state) = await opcUa.ReadPortStateAsync(PhysicalPort, ct).ConfigureAwait(false);
+                    if (outcome == OpcUaOutcome.Ok)
+                        return result with { SensorState = ToSensorState(state), ActualMode = ToTargetMode(portMode) };
                 }
-                return status == null ? t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE : ToReturnCode(status.Value.Outcome);
+                return result with
+                {
+                    Status = status == null ? t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE : ToReturnCode(status.Value.Outcome)
+                };
             }
             var body = status.Value.Body;
 
-            aSensorState = body?["statusInfo"]?.ToString() switch
+            byte sensorState = body?["statusInfo"]?.ToString() switch
             {
                 "DEVICE_ONLINE" or "OPERATE" => 0xFF,
                 "NOT_CONNECTED" or "DEACTIVATED" => 0x00,
                 "DEVICE_ERROR" or "WRONG_DEVICE" or "PORT_DIAG" => 0x40,
                 _ => 0x80
             };
+            result = result with { SensorState = sensorState };
             var transmissionRate = body?["transmissionRate"]?.ToString();
             if (transmissionRate is { Length: 4 } && transmissionRate.StartsWith("COM"))
-                aBaudRate = (byte)(transmissionRate[3] - '0');
+                result = result with { BaudRate = (byte)(transmissionRate[3] - '0') };
             if (double.TryParse(body?["masterCycleTime"]?["value"]?.ToString(),
                     System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cycle))
-                aMasterCycle = EncodeCycleTime(cycle);
+                result = result with { MasterCycle = EncodeCycleTime(cycle) };
             var vendorId = ComtrolRestClient.TryGetInt(body?["vendorId"]);
             var deviceId = ComtrolRestClient.TryGetInt(body?["deviceId"]);
-            if (vendorId != null) aVendorId = [(byte)(vendorId >> 8), (byte)vendorId];
-            if (deviceId != null) aDeviceId = [(byte)(deviceId >> 16), (byte)(deviceId >> 8), (byte)deviceId];
+            if (vendorId != null) result = result with { VendorId = [(byte)(vendorId >> 8), (byte)vendorId] };
+            if (deviceId != null)
+                result = result with { DeviceId = [(byte)(deviceId >> 16), (byte)(deviceId >> 8), (byte)deviceId] };
 
-            var config = rest!.GetPortConfiguration(PhysicalPort);
+            var config = await rest!.GetPortConfigurationAsync(PhysicalPort, ct).ConfigureAwait(false);
             if (config.IsOk)
-                aActualMode = FromRestMode(config.Body?["mode"]?.ToString());
-            return t_eInternal_Return_Codes.RETURN_OK;
+                result = result with { ActualMode = FromRestMode(config.Body?["mode"]?.ToString()) };
+            return result;
         }
 
         // IO-Link MasterCycleTime encoding (time base in bits 7-6, multiplier in bits 5-0), cycle time in ms.
@@ -558,7 +605,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             version = "";
             major = minor = build = 0;
             var rest = _rest;
-            var result = rest?.GetMasterIdentification();
+            RestResult? result = rest == null ? null : SyncOverAsync.Run(rest.GetMasterIdentificationAsync());
             string firmware;
             if (result is { IsOk: true })
             {
@@ -594,22 +641,33 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
 
         public t_eInternal_Return_Codes GetSensorStatus(out uint sensorStatus)
         {
-            sensorStatus = 0;
-            var status = _rest?.GetPortStatus(PhysicalPort);
+            var r = SyncOverAsync.Run(GetSensorStatusAsync());
+            sensorStatus = r.SensorStatus;
+            return r.Status;
+        }
+
+        public async Task<SensorStatusResult> GetSensorStatusAsync(CancellationToken ct = default)
+        {
+            var rest = _rest;
+            RestResult? status = rest == null ? null : await rest.GetPortStatusAsync(PhysicalPort, ct).ConfigureAwait(false);
             if (status is not { IsOk: true })
             {
-                if (_opcUa?.ReadPortState(PhysicalPort, out _, out var state) == OpcUaOutcome.Ok)
+                if (_opcUa is { } opcUa)
                 {
-                    sensorStatus = StatusStateKnown;
-                    if (ToSensorState(state) == 0xFF) sensorStatus |= StatusConnected | StatusPdValid;
-                    return t_eInternal_Return_Codes.RETURN_OK;
+                    var (outcome, _, state) = await opcUa.ReadPortStateAsync(PhysicalPort, ct).ConfigureAwait(false);
+                    if (outcome == OpcUaOutcome.Ok)
+                        return new SensorStatusResult(t_eInternal_Return_Codes.RETURN_OK,
+                            ToSensorState(state) == 0xFF
+                                ? StatusStateKnown | StatusConnected | StatusPdValid
+                                : StatusStateKnown);
                 }
-                return status == null ? t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE : ToReturnCode(status.Value.Outcome);
+                return new SensorStatusResult(
+                    status == null ? t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE : ToReturnCode(status.Value.Outcome), 0);
             }
-            sensorStatus = StatusStateKnown;
+            var sensorStatus = StatusStateKnown;
             if (status.Value.Body?["statusInfo"]?.ToString() is "DEVICE_ONLINE" or "OPERATE")
                 sensorStatus |= StatusConnected | StatusPdValid;
-            return t_eInternal_Return_Codes.RETURN_OK;
+            return new SensorStatusResult(t_eInternal_Return_Codes.RETURN_OK, sensorStatus);
         }
 
         public t_eInternal_Return_Codes GetSensorStatus(out bool isConnected, out bool isEvent, out bool aIsPdValid,
@@ -628,75 +686,99 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         public t_eInternal_Return_Codes ReadRecord(ushort index, byte subIndex, out byte[] readBuffer,
             out byte readBufferLength, out byte errorCode, out byte additionalCode)
         {
-            readBuffer = [];
-            readBufferLength = 0;
-            errorCode = additionalCode = 0;
+            var r = SyncOverAsync.Run(ReadRecordAsync(index, subIndex));
+            readBuffer = r.Data;
+            readBufferLength = (byte)Math.Min(r.Data.Length, byte.MaxValue);
+            errorCode = r.ErrorCode;
+            additionalCode = r.AdditionalCode;
+            return r.Status;
+        }
+
+        public async Task<RecordReadResult> ReadRecordAsync(ushort index, byte subIndex, CancellationToken ct = default)
+        {
             var port = PhysicalPort;
             t_eInternal_Return_Codes err;
+            byte[] data = [];
             ushort ioLinkError = 0;
 
-            var opcUa = _opcUa?.ReadIsdu(port, index, subIndex, out readBuffer, out ioLinkError) ?? OpcUaOutcome.NotAvailable;
+            var opcUa = OpcUaOutcome.NotAvailable;
+            if (_opcUa is { } client)
+                (opcUa, data, ioLinkError) = await client.ReadIsduAsync(port, index, subIndex, ct).ConfigureAwait(false);
             if (opcUa != OpcUaOutcome.NotAvailable)
                 err = opcUa == OpcUaOutcome.Ok ? t_eInternal_Return_Codes.RETURN_OK : t_eInternal_Return_Codes.RETURN_DEVICE_ERROR;
             else
             {
-                ioLinkError = 0;
                 var rest = _rest;
-                if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-                var result = rest.ReadParameter(GetDeviceAlias(port), index, subIndex);
+                if (rest == null) return new RecordReadResult(t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE, [], 0, 0);
+                var alias = await GetDeviceAliasAsync(port, ct).ConfigureAwait(false);
+                var result = await rest.ReadParameterAsync(alias, index, subIndex, ct).ConfigureAwait(false);
                 err = ToReturnCode(result.Outcome);
+                data = [];
                 if (result.IsOk)
                 {
-                    readBuffer = ComtrolRestClient.GetByteArray(result.Body) ?? [];
-                    if (result.Body != null && readBuffer.Length == 0 && result.Body["value"] is not JsonArray)
+                    data = ComtrolRestClient.GetByteArray(result.Body) ?? [];
+                    if (result.Body != null && data.Length == 0 && result.Body["value"] is not JsonArray)
                         err = t_eInternal_Return_Codes.RETURN_INTERNAL_ERROR; // unexpected answer
                 }
                 ioLinkError = result.IoLinkErrorCode;
             }
 
-            errorCode = (byte)(ioLinkError >> 8);
-            additionalCode = (byte)ioLinkError;
-            readBufferLength = (byte)Math.Min(readBuffer.Length, byte.MaxValue);
+            var errorCode = (byte)(ioLinkError >> 8);
+            var additionalCode = (byte)ioLinkError;
             Log.Information($"Read record port {port}, index {index}, subindex {subIndex} via " +
                 $"{(opcUa != OpcUaOutcome.NotAvailable ? "OPC UA" : "REST")}: status {err}, error code {errorCode}, " +
-                $"additional code {additionalCode}, data length {readBuffer.Length}");
-            return err;
+                $"additional code {additionalCode}, data length {data.Length}");
+            return new RecordReadResult(err, data, errorCode, additionalCode);
         }
 
         public t_eInternal_Return_Codes WriteRecord(ushort index, byte subIndex, byte[] writeBuffer, out byte errorCode,
             out byte additionalCode)
         {
-            errorCode = additionalCode = 0;
+            var r = SyncOverAsync.Run(WriteRecordAsync(index, subIndex, writeBuffer));
+            errorCode = r.ErrorCode;
+            additionalCode = r.AdditionalCode;
+            return r.Status;
+        }
+
+        public async Task<RecordWriteResult> WriteRecordAsync(ushort index, byte subIndex, byte[] writeBuffer,
+            CancellationToken ct = default)
+        {
             var port = PhysicalPort;
             t_eInternal_Return_Codes err;
             ushort ioLinkError = 0;
 
-            var opcUa = _opcUa?.WriteIsdu(port, index, subIndex, writeBuffer, out ioLinkError) ?? OpcUaOutcome.NotAvailable;
+            var opcUa = OpcUaOutcome.NotAvailable;
+            if (_opcUa is { } client)
+                (opcUa, ioLinkError) = await client.WriteIsduAsync(port, index, subIndex, writeBuffer, ct).ConfigureAwait(false);
             if (opcUa != OpcUaOutcome.NotAvailable)
                 err = opcUa == OpcUaOutcome.Ok ? t_eInternal_Return_Codes.RETURN_OK : t_eInternal_Return_Codes.RETURN_DEVICE_ERROR;
             else
             {
                 var rest = _rest;
-                if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-                var result = rest.WriteParameter(GetDeviceAlias(port), index, subIndex, writeBuffer);
+                if (rest == null) return new RecordWriteResult(t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE, 0, 0);
+                var alias = await GetDeviceAliasAsync(port, ct).ConfigureAwait(false);
+                var result = await rest.WriteParameterAsync(alias, index, subIndex, writeBuffer, ct).ConfigureAwait(false);
                 err = ToReturnCode(result.Outcome);
                 ioLinkError = result.IoLinkErrorCode;
             }
 
-            errorCode = (byte)(ioLinkError >> 8);
-            additionalCode = (byte)ioLinkError;
+            var errorCode = (byte)(ioLinkError >> 8);
+            var additionalCode = (byte)ioLinkError;
             Log.Information($"Write record port {port}, index {index}, subindex {subIndex} via " +
                 $"{(opcUa != OpcUaOutcome.NotAvailable ? "OPC UA" : "REST")}: status {err}, error code {errorCode}, " +
                 $"additional code {additionalCode}, data length {writeBuffer.Length}");
-            return err;
+            return new RecordWriteResult(err, errorCode, additionalCode);
         }
 
-        private string GetDeviceAlias(int port)
+        private async Task<string> GetDeviceAliasAsync(int port, CancellationToken ct)
         {
             lock (_aliasLock)
                 if (_deviceAliases.TryGetValue(port, out var alias))
                     return alias;
-            var resolved = _rest?.ResolveDeviceAlias(port) ?? $"master{MasterNumber}port{port}";
+            var rest = _rest;
+            var resolved = rest == null
+                ? $"master{MasterNumber}port{port}"
+                : await rest.ResolveDeviceAliasAsync(port, ct).ConfigureAwait(false);
             lock (_aliasLock) _deviceAliases[port] = resolved;
             return resolved;
         }
@@ -725,7 +807,9 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             var port = PhysicalPort;
             bool? isValid = null;
 
-            var opcUa = _opcUa?.ReadProcessDataIn(port, out pData, out isValid) ?? OpcUaOutcome.NotAvailable;
+            var opcUa = OpcUaOutcome.NotAvailable;
+            if (_opcUa is { } client)
+                (opcUa, pData, isValid) = SyncOverAsync.Run(client.ReadProcessDataInAsync(port));
             if (opcUa == OpcUaOutcome.NotAvailable)
             {
                 var rest = _rest;
@@ -734,7 +818,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     pData = [];
                     return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
                 }
-                var result = rest.ReadProcessData(GetDeviceAlias(port));
+                var result = SyncOverAsync.Run(rest.ReadProcessDataAsync(SyncOverAsync.Run(GetDeviceAliasAsync(port, default))));
                 if (!result.IsOk)
                 {
                     pData = [];
@@ -756,11 +840,12 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             var data = pData.Take((int)Math.Min(length, (uint)pData.Length)).ToArray();
             var port = PhysicalPort;
 
-            if (_opcUa?.WriteProcessDataOut(port, data) == OpcUaOutcome.Ok)
+            if (_opcUa is { } client && SyncOverAsync.Run(client.WriteProcessDataOutAsync(port, data)) == OpcUaOutcome.Ok)
                 return t_eInternal_Return_Codes.RETURN_OK;
             var rest = _rest;
             if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-            return ToReturnCode(rest.WriteProcessData(GetDeviceAlias(port), data).Outcome);
+            var alias = SyncOverAsync.Run(GetDeviceAliasAsync(port, default));
+            return ToReturnCode(SyncOverAsync.Run(rest.WriteProcessDataAsync(alias, data)).Outcome);
         }
 
         public t_eInternal_Return_Codes ProcessDataReadOutputs(ref byte[] pData, out uint length, out uint status)
@@ -769,7 +854,8 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             status = 0;
             var rest = _rest;
             if (rest == null) return t_eInternal_Return_Codes.RETURN_UNKNOWN_HANDLE;
-            var result = rest.ReadProcessData(GetDeviceAlias(PhysicalPort));
+            var alias = SyncOverAsync.Run(GetDeviceAliasAsync(PhysicalPort, default));
+            var result = SyncOverAsync.Run(rest.ReadProcessDataAsync(alias));
             if (!result.IsOk) return ToReturnCode(result.Outcome);
             var pdOut = result.Body?["getData"]?["pdOut"] ?? result.Body?["pdOut"];
             pData = ComtrolRestClient.GetByteArray(pdOut) ?? [];

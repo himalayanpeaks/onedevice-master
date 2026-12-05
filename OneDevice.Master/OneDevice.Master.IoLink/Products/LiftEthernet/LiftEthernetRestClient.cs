@@ -27,7 +27,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
     }
 
     /// <summary>
-    ///     Synchronous client for the LiftEthernetMaster REST API (<c>/iolink/v1</c>). Requests are serialised: the
+    ///     Async client for the LiftEthernetMaster REST API (<c>/iolink/v1</c>). Requests are serialised: the
     ///     firmware serves one connection at a time.
     /// </summary>
     internal sealed class LiftEthernetRestClient : IDisposable
@@ -38,7 +38,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         };
 
         private readonly HttpClient _http;
-        private readonly object _lock = new();
+        private readonly SemaphoreSlim _gate = new(1, 1);
 
         public LiftEthernetRestClient(Uri baseAddress, TimeSpan timeout, HttpMessageHandler? handler = null)
         {
@@ -48,26 +48,31 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         }
 
-        public void Dispose() => _http.Dispose();
+        public void Dispose()
+        {
+            _http.Dispose();
+            _gate.Dispose();
+        }
 
         public static string Alias(int port) => $"master1port{port}";
 
         // ------------------------------------------------------------------ gateway / master / ports
 
-        public LiftRestResult<GatewayIdentificationDto> GetGatewayIdentification()
-            => Get<GatewayIdentificationDto>("gateway/identification");
+        public Task<LiftRestResult<GatewayIdentificationDto>> GetGatewayIdentificationAsync(CancellationToken ct = default)
+            => GetAsync<GatewayIdentificationDto>("gateway/identification", ct);
 
-        public LiftRestResult<MasterIdentificationDto> GetMasterIdentification()
-            => Get<MasterIdentificationDto>("masters/1/identification");
+        public Task<LiftRestResult<MasterIdentificationDto>> GetMasterIdentificationAsync(CancellationToken ct = default)
+            => GetAsync<MasterIdentificationDto>("masters/1/identification", ct);
 
-        public LiftRestResult<PortStatusDto> GetPortStatus(int port)
-            => Get<PortStatusDto>($"masters/1/ports/{port}/status");
+        public Task<LiftRestResult<PortStatusDto>> GetPortStatusAsync(int port, CancellationToken ct = default)
+            => GetAsync<PortStatusDto>($"masters/1/ports/{port}/status", ct);
 
-        public LiftRestResult<PortConfigurationDto> GetPortConfiguration(int port)
-            => Get<PortConfigurationDto>($"masters/1/ports/{port}/configuration");
+        public Task<LiftRestResult<PortConfigurationDto>> GetPortConfigurationAsync(int port, CancellationToken ct = default)
+            => GetAsync<PortConfigurationDto>($"masters/1/ports/{port}/configuration", ct);
 
-        public LiftRestResult<PortConfigurationDto> SetPortConfiguration(int port, PortConfigurationDto config)
-            => Send<PortConfigurationDto>(HttpMethod.Post, $"masters/1/ports/{port}/configuration", config);
+        public Task<LiftRestResult<PortConfigurationDto>> SetPortConfigurationAsync(int port, PortConfigurationDto config,
+            CancellationToken ct = default)
+            => SendAsync<PortConfigurationDto>(HttpMethod.Post, $"masters/1/ports/{port}/configuration", config, ct);
 
         // ------------------------------------------------------------------ ISDU
 
@@ -75,38 +80,45 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             ? $"devices/{Alias(port)}/parameters/{index}/value"
             : $"devices/{Alias(port)}/parameters/{index}/subindices/{subIndex}/value";
 
-        public LiftRestResult<byte[]> ReadParameter(int port, ushort index, byte subIndex)
+        public async Task<LiftRestResult<byte[]>> ReadParameterAsync(int port, ushort index, byte subIndex,
+            CancellationToken ct = default)
         {
-            var r = Get<ValueDto>(ParameterPath(port, index, subIndex));
+            var r = await GetAsync<ValueDto>(ParameterPath(port, index, subIndex), ct).ConfigureAwait(false);
             return new LiftRestResult<byte[]>(r.Outcome, r.Value?.Value is { } v ? ToBytes(v) : null,
                 r.IoLinkErrorCode, r.Message);
         }
 
-        public LiftRestResult<object> WriteParameter(int port, ushort index, byte subIndex, byte[] data)
-            => Send<object>(HttpMethod.Post, ParameterPath(port, index, subIndex), new ValueDto(ToInts(data)));
+        public Task<LiftRestResult<object>> WriteParameterAsync(int port, ushort index, byte subIndex, byte[] data,
+            CancellationToken ct = default)
+            => SendAsync<object>(HttpMethod.Post, ParameterPath(port, index, subIndex), new ValueDto(ToInts(data)), ct);
 
         // ------------------------------------------------------------------ process data
 
-        public LiftRestResult<IoLinkProcessDataDto> ReadProcessDataIn(int port)
+        public async Task<LiftRestResult<IoLinkProcessDataDto>> ReadProcessDataInAsync(int port,
+            CancellationToken ct = default)
         {
-            var r = Get<ProcessDataPartDto>($"devices/{Alias(port)}/processdata/getdata/value");
+            var r = await GetAsync<ProcessDataPartDto>($"devices/{Alias(port)}/processdata/getdata/value", ct)
+                .ConfigureAwait(false);
             return new LiftRestResult<IoLinkProcessDataDto>(r.Outcome, r.Value?.Iolink, r.IoLinkErrorCode, r.Message);
         }
 
-        public LiftRestResult<IoLinkProcessDataDto> ReadProcessDataOut(int port)
+        public async Task<LiftRestResult<IoLinkProcessDataDto>> ReadProcessDataOutAsync(int port,
+            CancellationToken ct = default)
         {
-            var r = Get<ProcessDataPartDto>($"devices/{Alias(port)}/processdata/setdata/value");
+            var r = await GetAsync<ProcessDataPartDto>($"devices/{Alias(port)}/processdata/setdata/value", ct)
+                .ConfigureAwait(false);
             return new LiftRestResult<IoLinkProcessDataDto>(r.Outcome, r.Value?.Iolink, r.IoLinkErrorCode, r.Message);
         }
 
-        public LiftRestResult<object> WriteProcessDataOut(int port, byte[] data, bool valid = true)
-            => Send<object>(HttpMethod.Post, $"devices/{Alias(port)}/processdata/setdata/value",
-                new ProcessDataPartDto(new IoLinkProcessDataDto(valid, ToInts(data))));
+        public Task<LiftRestResult<object>> WriteProcessDataOutAsync(int port, byte[] data, bool valid = true,
+            CancellationToken ct = default)
+            => SendAsync<object>(HttpMethod.Post, $"devices/{Alias(port)}/processdata/setdata/value",
+                new ProcessDataPartDto(new IoLinkProcessDataDto(valid, ToInts(data))), ct);
 
         // ------------------------------------------------------------------ events
 
-        public LiftRestResult<EventsDto> GetEvents(long since, int top = 32)
-            => Get<EventsDto>($"events?since={since}&top={top}");
+        public Task<LiftRestResult<EventsDto>> GetEventsAsync(long since, int top = 32, CancellationToken ct = default)
+            => GetAsync<EventsDto>($"events?since={since}&top={top}", ct);
 
         // ------------------------------------------------------------------ helpers
 
@@ -114,9 +126,16 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
 
         internal static int[] ToInts(byte[] data) => data.Select(b => (int)b).ToArray();
 
-        private LiftRestResult<T> Get<T>(string path) => Send<T>(HttpMethod.Get, path, null);
+        private Task<LiftRestResult<T>> GetAsync<T>(string path, CancellationToken ct)
+            => SendAsync<T>(HttpMethod.Get, path, null, ct);
 
-        private LiftRestResult<T> Send<T>(HttpMethod method, string path, object? body)
+        /// <summary>
+        ///     One request. Cancelling <paramref name="ct" /> aborts it (also while waiting for the master) and throws
+        ///     <see cref="OperationCanceledException" />; the HTTP timeout and network errors are a
+        ///     <see cref="LiftRestOutcome.CommunicationError" />.
+        /// </summary>
+        private async Task<LiftRestResult<T>> SendAsync<T>(HttpMethod method, string path, object? body,
+            CancellationToken ct)
         {
             using var request = new HttpRequestMessage(method, path);
             if (body != null)
@@ -126,11 +145,15 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
             {
                 HttpResponseMessage response;
                 string text;
-                lock (_lock)
+                await _gate.WaitAsync(ct).ConfigureAwait(false);
+                try
                 {
-                    response = _http.Send(request);
-                    using var reader = new StreamReader(response.Content.ReadAsStream());
-                    text = reader.ReadToEnd();
+                    response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+                    text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _gate.Release();
                 }
                 using (response)
                 {
@@ -143,8 +166,9 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
                     return Failure<T>(response.StatusCode, text);
                 }
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException
-                                           or JsonException or OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException
+                                           or TaskCanceledException or IOException or JsonException
+                                           or OperationCanceledException)
             {
                 return new LiftRestResult<T>(LiftRestOutcome.CommunicationError, default, 0, ex.Message);
             }

@@ -107,49 +107,63 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         public bool IsConnected => _session is { Connected: true } && !_faulted;
 
         /// <summary>Connects, discovers the port nodes and subscribes to events. Returns false on failure.</summary>
-        public bool Connect()
+        public bool Connect() => SyncOverAsync.Run(ConnectAsync());
+
+        /// <inheritdoc cref="Connect" />
+        public async Task<bool> ConnectAsync(CancellationToken ct = default)
         {
             try
             {
-                var config = CreateConfiguration();
-                var endpointDescription = Run(CoreClientUtils.SelectEndpointAsync(config, _endpointUrl, false, 15000, Telemetry, Timeout()));
+                var config = await CreateConfigurationAsync(ct).ConfigureAwait(false);
+                EndpointDescription? endpointDescription;
+                using (var op = Operation(ct))
+                    endpointDescription = await CoreClientUtils.SelectEndpointAsync(config, _endpointUrl, false, 15000,
+                        Telemetry, op.Token).ConfigureAwait(false);
                 var endpoint = new ConfiguredEndpoint(null, endpointDescription, EndpointConfiguration.Create(config));
                 IUserIdentity identity = string.IsNullOrEmpty(_username)
                     ? new UserIdentity(new AnonymousIdentityToken())
                     : new UserIdentity(_username, System.Text.Encoding.UTF8.GetBytes(_password ?? ""));
 
-                _session = Run(new DefaultSessionFactory(Telemetry).CreateAsync(config, endpoint, false,
-                    "OneDevice.Master.Comtrol", 60000, identity, null, Timeout()));
+                using (var op = Operation(ct))
+                    _session = await new DefaultSessionFactory(Telemetry).CreateAsync(config, endpoint, false,
+                        "OneDevice.Master.Comtrol", 60000, identity, null, op.Token).ConfigureAwait(false);
                 _session.KeepAlive += Session_KeepAlive;
                 _faulted = false;
 
-                DiscoverPorts();
-                SubscribeToEvents();
+                await DiscoverPortsAsync(ct).ConfigureAwait(false);
+                await SubscribeToEventsAsync(ct).ConfigureAwait(false);
                 Log.Information("Comtrol OPC UA: connected to {Endpoint}, {Count} port(s) found", _endpointUrl, _ports.Count);
                 return true;
             }
             catch (Exception ex)
             {
+                await DisconnectAsync().ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
                 Log.Warning("Comtrol OPC UA: connection to {Endpoint} failed: {Error}", _endpointUrl, ex.Message);
-                Disconnect();
                 return false;
             }
         }
 
-        public void Disconnect()
+        public void Disconnect() => SyncOverAsync.Run(DisconnectAsync());
+
+        /// <summary>Closes the session. Not cancellable: it is cleanup, bounded by the operation timeout.</summary>
+        public async Task DisconnectAsync()
         {
             try
             {
                 if (_eventSubscription != null)
                 {
-                    if (_session != null) Run(_session.RemoveSubscriptionAsync(_eventSubscription, Timeout()));
+                    if (_session != null)
+                        using (var op = Operation(CancellationToken.None))
+                            await _session.RemoveSubscriptionAsync(_eventSubscription, op.Token).ConfigureAwait(false);
                     _eventSubscription.Dispose();
                     _eventSubscription = null;
                 }
                 if (_session != null)
                 {
                     _session.KeepAlive -= Session_KeepAlive;
-                    Run(_session.CloseAsync(5000, true, Timeout()));
+                    using (var op = Operation(CancellationToken.None))
+                        await _session.CloseAsync(5000, true, op.Token).ConfigureAwait(false);
                     _session.Dispose();
                 }
             }
@@ -175,14 +189,22 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         }
 
         // Validating the configuration creates the client certificate in a shared folder: never concurrently.
-        private static readonly object ConfigurationLock = new();
+        private static readonly SemaphoreSlim ConfigurationGate = new(1, 1);
 
-        private ApplicationConfiguration CreateConfiguration()
+        private async Task<ApplicationConfiguration> CreateConfigurationAsync(CancellationToken ct)
         {
-            lock (ConfigurationLock) return CreateConfigurationCore();
+            await ConfigurationGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                return await CreateConfigurationCoreAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                ConfigurationGate.Release();
+            }
         }
 
-        private ApplicationConfiguration CreateConfigurationCore()
+        private async Task<ApplicationConfiguration> CreateConfigurationCoreAsync(CancellationToken ct)
         {
             var pki = Path.Combine(Path.GetTempPath(), "OneDevice.Master.Comtrol", "pki");
             var config = new ApplicationConfiguration(Telemetry)
@@ -211,7 +233,8 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 TransportQuotas = new TransportQuotas { OperationTimeout = 15000 },
                 ClientConfiguration = new ClientConfiguration { DefaultSessionTimeout = 60000 }
             };
-            Run(config.ValidateAsync(ApplicationType.Client, Timeout()));
+            using (var op = Operation(ct))
+                await config.ValidateAsync(ApplicationType.Client, op.Token).ConfigureAwait(false);
             config.CertificateValidator.CertificateValidation += (_, e) =>
             {
                 if (_autoAcceptUntrustedCertificates) e.Accept = true;
@@ -222,7 +245,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         // ---------------------------------------------------------------- discovery
 
         /// <summary>Browses the address space for the port nodes (again). Call after a device has been connected.</summary>
-        public void DiscoverPorts()
+        public async Task DiscoverPortsAsync(CancellationToken ct = default)
         {
             var session = _session;
             if (session == null) return;
@@ -230,7 +253,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             var found = new Dictionary<int, PortNodes>();
             var parents = new Dictionary<int, NodeId>();
             var visited = new HashSet<NodeId>();
-            FindPorts(session, ObjectIds.ObjectsFolder, 0, visited, found, parents);
+            await FindPortsAsync(session, ObjectIds.ObjectsFolder, 0, visited, found, parents, ct).ConfigureAwait(false);
 
             lock (_discoveryLock)
             {
@@ -249,11 +272,11 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             }
         }
 
-        private static void FindPorts(ISession session, NodeId node, int depth, HashSet<NodeId> visited,
-            Dictionary<int, PortNodes> found, Dictionary<int, NodeId> parents)
+        private static async Task FindPortsAsync(ISession session, NodeId node, int depth, HashSet<NodeId> visited,
+            Dictionary<int, PortNodes> found, Dictionary<int, NodeId> parents, CancellationToken ct)
         {
             if (depth > MaxBrowseDepthToPorts || !visited.Add(node)) return;
-            foreach (var reference in Browse(session, node))
+            foreach (var reference in await BrowseAsync(session, node, ct).ConfigureAwait(false))
             {
                 if (reference.NodeClass != NodeClass.Object) continue;
                 var child = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
@@ -265,7 +288,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 if (match.Success && int.TryParse(match.Groups[1].Value, out var portNumber))
                 {
                     var nodes = new PortNodes { PortNode = child };
-                    CollectPortNodes(session, child, child, 0, nodes);
+                    await CollectPortNodesAsync(session, child, child, 0, nodes, ct).ConfigureAwait(false);
                     // The same port can appear more than once (e.g. under diagnostics): prefer the one with functions.
                     var useful = nodes.ReadIsdu != null || nodes.PdIn != null;
                     if (!found.TryGetValue(portNumber, out var existing) ||
@@ -276,15 +299,16 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     }
                     continue;
                 }
-                FindPorts(session, child, depth + 1, visited, found, parents);
+                await FindPortsAsync(session, child, depth + 1, visited, found, parents, ct).ConfigureAwait(false);
             }
         }
 
-        private static void CollectPortNodes(ISession session, NodeId parent, NodeId node, int depth, PortNodes nodes)
+        private static async Task CollectPortNodesAsync(ISession session, NodeId parent, NodeId node, int depth,
+            PortNodes nodes, CancellationToken ct)
         {
             nodes.SubTree.Add(node);
             if (depth > MaxBrowseDepthInPort) return;
-            foreach (var reference in Browse(session, node))
+            foreach (var reference in await BrowseAsync(session, node, ct).ConfigureAwait(false))
             {
                 var child = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
                 if (child == null || nodes.SubTree.Contains(child)) continue;
@@ -325,7 +349,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                         nodes.SubTree.Add(child);
                         break;
                     case NodeClass.Object:
-                        CollectPortNodes(session, parent, child, depth + 1, nodes);
+                        await CollectPortNodesAsync(session, parent, child, depth + 1, nodes, ct).ConfigureAwait(false);
                         break;
                 }
             }
@@ -341,7 +365,9 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         private static string Normalize(string name) =>
             string.Concat(name.Where(c => c is not (' ' or '_' or '-')));
 
-        private static ReferenceDescriptionCollection Browse(ISession session, NodeId node)
+        /// <summary>All references of <paramref name="node" />; empty when the browse fails (not when it is cancelled).</summary>
+        private static async Task<ReferenceDescriptionCollection> BrowseAsync(ISession session, NodeId node,
+            CancellationToken ct)
         {
             var all = new ReferenceDescriptionCollection();
             try
@@ -355,20 +381,24 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     NodeClassMask = (uint)(NodeClass.Object | NodeClass.Variable | NodeClass.Method),
                     ResultMask = (uint)BrowseResultMask.All
                 };
-                var response = Run(session.BrowseAsync(null, null, 0, new BrowseDescriptionCollection { description },
-                    Timeout()));
+                BrowseResponse response;
+                using (var op = Operation(ct))
+                    response = await session.BrowseAsync(null, null, 0, new BrowseDescriptionCollection { description },
+                        op.Token).ConfigureAwait(false);
                 var result = response.Results[0];
                 all.AddRange(result.References);
                 var continuationPoint = result.ContinuationPoint;
                 while (continuationPoint is { Length: > 0 })
                 {
-                    var next = Run(session.BrowseNextAsync(null, false,
-                        new ByteStringCollection { continuationPoint }, Timeout()));
+                    BrowseNextResponse next;
+                    using (var op = Operation(ct))
+                        next = await session.BrowseNextAsync(null, false,
+                            new ByteStringCollection { continuationPoint }, op.Token).ConfigureAwait(false);
                     all.AddRange(next.Results[0].References);
                     continuationPoint = next.Results[0].ContinuationPoint;
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("Comtrol OPC UA: browse of {Node} failed: {Error}", node, ex.Message);
             }
@@ -383,80 +413,80 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
 
         // ---------------------------------------------------------------- ISDU
 
-        public OpcUaOutcome ReadIsdu(int port, ushort index, byte subIndex, out byte[] data, out ushort ioLinkError)
+        public async Task<(OpcUaOutcome Outcome, byte[] Data, ushort IoLinkError)> ReadIsduAsync(int port, ushort index,
+            byte subIndex, CancellationToken ct = default)
         {
-            data = [];
-            ioLinkError = 0;
             var method = GetPort(port)?.ReadIsdu;
-            if (method == null) return OpcUaOutcome.NotAvailable;
+            if (method == null) return (OpcUaOutcome.NotAvailable, [], 0);
 
-            var outcome = Call(method.Value, [index, subIndex], out var outputs, out ioLinkError);
-            if (outcome != OpcUaOutcome.Ok) return outcome;
-            data = outputs.Select(ToBytes).FirstOrDefault(b => b != null) ?? [];
-            return OpcUaOutcome.Ok;
+            var (outcome, outputs, ioLinkError) =
+                await CallAsync(method.Value, [index, subIndex], ct).ConfigureAwait(false);
+            if (outcome != OpcUaOutcome.Ok) return (outcome, [], ioLinkError);
+            return (OpcUaOutcome.Ok, outputs.Select(ToBytes).FirstOrDefault(b => b != null) ?? [], ioLinkError);
         }
 
-        public OpcUaOutcome WriteIsdu(int port, ushort index, byte subIndex, byte[] data, out ushort ioLinkError)
+        public async Task<(OpcUaOutcome Outcome, ushort IoLinkError)> WriteIsduAsync(int port, ushort index,
+            byte subIndex, byte[] data, CancellationToken ct = default)
         {
-            ioLinkError = 0;
             var method = GetPort(port)?.WriteIsdu;
-            if (method == null) return OpcUaOutcome.NotAvailable;
-            return Call(method.Value, [index, subIndex, data], out _, out ioLinkError);
+            if (method == null) return (OpcUaOutcome.NotAvailable, 0);
+            var (outcome, _, ioLinkError) = await CallAsync(method.Value, [index, subIndex, data], ct).ConfigureAwait(false);
+            return (outcome, ioLinkError);
         }
 
-        private OpcUaOutcome Call((NodeId Object, NodeId Method) method, object[] values, out IList<object> outputs,
-            out ushort ioLinkError)
+        private async Task<(OpcUaOutcome Outcome, IList<object> Outputs, ushort IoLinkError)> CallAsync(
+            (NodeId Object, NodeId Method) method, object[] values, CancellationToken ct)
         {
-            outputs = [];
-            ioLinkError = 0;
             var session = _session;
-            if (session == null) return OpcUaOutcome.NotAvailable;
+            if (session == null) return (OpcUaOutcome.NotAvailable, [], 0);
             try
             {
-                var arguments = ConvertArguments(session, method.Method, values);
+                var arguments = await ConvertArgumentsAsync(session, method.Method, values, ct).ConfigureAwait(false);
                 var request = new CallMethodRequestCollection
                 {
                     new CallMethodRequest { ObjectId = method.Object, MethodId = method.Method, InputArguments = arguments }
                 };
-                var result = Run(session.CallAsync(null, request, Timeout())).Results[0];
-                outputs = result.OutputArguments.Select(v => v.Value).ToList();
+                CallMethodResult result;
+                using (var op = Operation(ct))
+                    result = (await session.CallAsync(null, request, op.Token).ConfigureAwait(false)).Results[0];
+                IList<object> outputs = result.OutputArguments.Select(v => v.Value).ToList();
 
                 // Devices report ISDU errors either in an output argument (ErrorCode << 8 | AdditionalCode) or
                 // as a bad status of the call.
                 foreach (var output in outputs)
                     if (output is not byte[] && TryToInt(output, out var code) && code != 0)
-                    {
-                        ioLinkError = (ushort)code;
-                        return OpcUaOutcome.IoLinkError;
-                    }
+                        return (OpcUaOutcome.IoLinkError, outputs, (ushort)code);
 
-                if (StatusCode.IsGood(result.StatusCode)) return OpcUaOutcome.Ok;
+                if (StatusCode.IsGood(result.StatusCode)) return (OpcUaOutcome.Ok, outputs, 0);
                 if (result.StatusCode == StatusCodes.BadNotImplemented || result.StatusCode == StatusCodes.BadMethodInvalid ||
                     result.StatusCode == StatusCodes.BadNotSupported || result.StatusCode == StatusCodes.BadNodeIdUnknown)
-                    return OpcUaOutcome.NotAvailable;
+                    return (OpcUaOutcome.NotAvailable, outputs, 0);
 
                 Log.Debug("Comtrol OPC UA: call {Method} returned {Status}", method.Method, result.StatusCode);
                 // The ICE2/ICE3 firmware reports a missing index as BadInvalidArgument: IO-Link 0x8011 "index not
                 // available". Everything else: device application error without details.
-                ioLinkError = result.StatusCode == StatusCodes.BadInvalidArgument ? (ushort)0x8011 : (ushort)0x8000;
-                return OpcUaOutcome.IoLinkError;
+                return (OpcUaOutcome.IoLinkError, outputs,
+                    result.StatusCode == StatusCodes.BadInvalidArgument ? (ushort)0x8011 : (ushort)0x8000);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("Comtrol OPC UA: call {Method} failed: {Error}", method.Method, ex.Message);
-                return OpcUaOutcome.NotAvailable;
+                return (OpcUaOutcome.NotAvailable, [], 0);
             }
         }
 
         // Converts the values to the data types the method's InputArguments declare.
-        private static VariantCollection ConvertArguments(ISession session, NodeId method, object[] values)
+        private static async Task<VariantCollection> ConvertArgumentsAsync(ISession session, NodeId method,
+            object[] values, CancellationToken ct)
         {
             Argument[]? declared = null;
-            foreach (var reference in Browse(session, method))
+            foreach (var reference in await BrowseAsync(session, method, ct).ConfigureAwait(false))
                 if (reference.BrowseName.Name == BrowseNames.InputArguments)
                 {
                     var node = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
-                    var value = Run(session.ReadValueAsync(node, Timeout())).Value;
+                    object? value;
+                    using (var op = Operation(ct))
+                        value = (await session.ReadValueAsync(node, op.Token).ConfigureAwait(false)).Value;
                     declared = (value as ExtensionObject[])?.Select(e => e.Body as Argument).OfType<Argument>().ToArray();
                     break;
                 }
@@ -488,47 +518,46 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         ///     Reads PDin of <paramref name="port" /> (with its validity flag, when the master has one). Masters with an
         ///     event queue per port are asked for new events in the same request.
         /// </summary>
-        public OpcUaOutcome ReadProcessDataIn(int port, out byte[] data, out bool? isValid)
+        public async Task<(OpcUaOutcome Outcome, byte[] Data, bool? IsValid)> ReadProcessDataInAsync(int port,
+            CancellationToken ct = default)
         {
-            data = [];
-            isValid = null;
             var nodes = GetPort(port);
             var session = _session;
-            if (nodes?.PdIn == null || session == null) return OpcUaOutcome.NotAvailable;
+            if (nodes?.PdIn == null || session == null) return (OpcUaOutcome.NotAvailable, [], null);
             try
             {
-                var values = ReadValues(session, nodes.PdIn, nodes.PdValid, nodes.EventUnread);
-                if (values[0] is not { } value) return OpcUaOutcome.NotAvailable;
-                if (values[2] is { } unread) FetchEvents(session, nodes, unread);
+                var values = await ReadValuesAsync(session, ct, nodes.PdIn, nodes.PdValid, nodes.EventUnread)
+                    .ConfigureAwait(false);
+                if (values[0] is not { } value) return (OpcUaOutcome.NotAvailable, [], null);
+                if (values[2] is { } unread) await FetchEventsAsync(session, nodes, unread, ct).ConfigureAwait(false);
 
-                if (StatusCode.IsBad(value.StatusCode))
-                {
-                    // Bad value: device not in OPERATE or PD invalid. The function itself exists.
-                    isValid = false;
-                    return OpcUaOutcome.Ok;
-                }
+                // Bad value: device not in OPERATE or PD invalid. The function itself exists.
+                if (StatusCode.IsBad(value.StatusCode)) return (OpcUaOutcome.Ok, [], false);
                 var bytes = ToBytes(value.Value);
-                if (bytes == null) return OpcUaOutcome.NotAvailable; // unknown representation: let REST try
-                data = bytes;
-                isValid = values[1] is { } valid && StatusCode.IsGood(valid.StatusCode) && valid.Value is bool b
+                if (bytes == null) return (OpcUaOutcome.NotAvailable, [], null); // unknown representation: let REST try
+                bool? isValid = values[1] is { } valid && StatusCode.IsGood(valid.StatusCode) && valid.Value is bool b
                     ? b
                     : StatusCode.IsGood(value.StatusCode) ? true : null;
-                return OpcUaOutcome.Ok;
+                return (OpcUaOutcome.Ok, bytes, isValid);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("Comtrol OPC UA: reading PDin of port {Port} failed: {Error}", port, ex.Message);
-                return OpcUaOutcome.NotAvailable;
+                return (OpcUaOutcome.NotAvailable, [], null);
             }
         }
 
         /// <summary>Reads the given nodes in one request; null entries stay null.</summary>
-        private static DataValue?[] ReadValues(ISession session, params NodeId?[] nodes)
+        private static async Task<DataValue?[]> ReadValuesAsync(ISession session, CancellationToken ct,
+            params NodeId?[] nodes)
         {
             var ids = new ReadValueIdCollection();
             foreach (var node in nodes.Where(n => n != null))
                 ids.Add(new ReadValueId { NodeId = node, AttributeId = Attributes.Value });
-            var results = Run(session.ReadAsync(null, 0, TimestampsToReturn.Neither, ids, Timeout())).Results;
+            DataValueCollection results;
+            using (var op = Operation(ct))
+                results = (await session.ReadAsync(null, 0, TimestampsToReturn.Neither, ids, op.Token)
+                    .ConfigureAwait(false)).Results;
             var values = new DataValue?[nodes.Length];
             for (int i = 0, r = 0; i < nodes.Length; i++)
                 if (nodes[i] != null) values[i] = results[r++];
@@ -541,31 +570,32 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         ///     Port mode and IO-Link state as the master names them (e.g. "ModeIOLinkInput" / "Operate", "Init"), for
         ///     masters whose port configuration is only available over OPC UA. Also fetches new events of the port.
         /// </summary>
-        public OpcUaOutcome ReadPortState(int port, out string? mode, out string? state)
+        public async Task<(OpcUaOutcome Outcome, string? Mode, string? State)> ReadPortStateAsync(int port,
+            CancellationToken ct = default)
         {
-            mode = state = null;
             var nodes = GetPort(port);
             var session = _session;
-            if (nodes?.State == null || session == null) return OpcUaOutcome.NotAvailable;
+            if (nodes?.State == null || session == null) return (OpcUaOutcome.NotAvailable, null, null);
             try
             {
-                var values = ReadValues(session, nodes.Mode, nodes.State, nodes.EventUnread);
-                mode = values[0] is { } m && StatusCode.IsGood(m.StatusCode) ? m.Value?.ToString() : null;
-                state = values[1] is { } s && StatusCode.IsGood(s.StatusCode) ? s.Value?.ToString() : null;
-                if (values[2] is { } unread) FetchEvents(session, nodes, unread);
-                return state != null ? OpcUaOutcome.Ok : OpcUaOutcome.NotAvailable;
+                var values = await ReadValuesAsync(session, ct, nodes.Mode, nodes.State, nodes.EventUnread)
+                    .ConfigureAwait(false);
+                var mode = values[0] is { } m && StatusCode.IsGood(m.StatusCode) ? m.Value?.ToString() : null;
+                var state = values[1] is { } s && StatusCode.IsGood(s.StatusCode) ? s.Value?.ToString() : null;
+                if (values[2] is { } unread) await FetchEventsAsync(session, nodes, unread, ct).ConfigureAwait(false);
+                return (state != null ? OpcUaOutcome.Ok : OpcUaOutcome.NotAvailable, mode, state);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("Comtrol OPC UA: reading the state of port {Port} failed: {Error}", port, ex.Message);
-                return OpcUaOutcome.NotAvailable;
+                return (OpcUaOutcome.NotAvailable, null, null);
             }
         }
 
         // ---------------------------------------------------------------- master identity
 
         /// <summary>Identity of the master (from the object that holds the ports), null when the master has none.</summary>
-        public ComtrolMasterIdentity? ReadMasterIdentity()
+        public async Task<ComtrolMasterIdentity?> ReadMasterIdentityAsync(CancellationToken ct = default)
         {
             var session = _session;
             NodeId? master;
@@ -575,13 +605,16 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 master = _masterNode;
                 ports = _ports.Count;
             }
-            return session == null || master == null ? null : ReadIdentity(session, master, ports);
+            return session == null || master == null
+                ? null
+                : await ReadIdentityAsync(session, master, ports, ct).ConfigureAwait(false);
         }
 
-        private static ComtrolMasterIdentity? ReadIdentity(ISession session, NodeId master, int portCount)
+        private static async Task<ComtrolMasterIdentity?> ReadIdentityAsync(ISession session, NodeId master,
+            int portCount, CancellationToken ct)
         {
             NodeId? serial = null, model = null, manufacturer = null, version = null;
-            foreach (var reference in Browse(session, master))
+            foreach (var reference in await BrowseAsync(session, master, ct).ConfigureAwait(false))
             {
                 if (reference.NodeClass != NodeClass.Variable) continue;
                 var node = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
@@ -592,7 +625,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 else if (version == null && Matches(name, VersionNames)) version = node;
             }
             if (serial == null && model == null) return null;
-            var values = ReadValues(session, serial, model, manufacturer, version);
+            var values = await ReadValuesAsync(session, ct, serial, model, manufacturer, version).ConfigureAwait(false);
             string? Text(DataValue? v) => v != null && StatusCode.IsGood(v.StatusCode) && v.Value?.ToString() is { Length: > 0 } s
                 ? s.Trim()
                 : null;
@@ -604,46 +637,52 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         ///     events): used to recognise masters on the network. Null when nothing (or no master) answers.
         /// </summary>
         public static ComtrolMasterIdentity? Identify(string endpointUrl, TimeSpan timeout)
+            => SyncOverAsync.Run(IdentifyAsync(endpointUrl, timeout));
+
+        /// <inheritdoc cref="Identify" />
+        public static async Task<ComtrolMasterIdentity?> IdentifyAsync(string endpointUrl, TimeSpan timeout,
+            CancellationToken ct = default)
         {
             var client = new ComtrolOpcUaClient(endpointUrl, null, null, true);
             try
             {
-                var config = client.CreateConfiguration();
-                using var cts = new CancellationTokenSource(timeout);
-                var description = Run(CoreClientUtils.SelectEndpointAsync(config, endpointUrl, false,
-                    (int)timeout.TotalMilliseconds, Telemetry, cts.Token));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(timeout);
+                var config = await client.CreateConfigurationAsync(cts.Token).ConfigureAwait(false);
+                var description = await CoreClientUtils.SelectEndpointAsync(config, endpointUrl, false,
+                    (int)timeout.TotalMilliseconds, Telemetry, cts.Token).ConfigureAwait(false);
                 var endpoint = new ConfiguredEndpoint(null, description, EndpointConfiguration.Create(config));
                 // Short session timeout: masters allow only a few sessions, and one left open by an interrupted
                 // identification blocks a slot until it times out.
-                client._session = Run(new DefaultSessionFactory(Telemetry).CreateAsync(config, endpoint, false,
+                client._session = await new DefaultSessionFactory(Telemetry).CreateAsync(config, endpoint, false,
                     "OneDevice.Master.Comtrol.Identify", 10000, new UserIdentity(new AnonymousIdentityToken()), null,
-                    cts.Token));
+                    cts.Token).ConfigureAwait(false);
                 var session = client._session;
-                foreach (var reference in Browse(session, ObjectIds.ObjectsFolder))
+                foreach (var reference in await BrowseAsync(session, ObjectIds.ObjectsFolder, cts.Token).ConfigureAwait(false))
                 {
                     if (reference.NodeClass != NodeClass.Object) continue;
                     var node = ExpandedNodeId.ToNodeId(reference.NodeId, session.NamespaceUris);
                     if (node == null || node == ObjectIds.Server) continue;
-                    var ports = Browse(session, node).Count(r =>
+                    var ports = (await BrowseAsync(session, node, cts.Token).ConfigureAwait(false)).Count(r =>
                         r.NodeClass == NodeClass.Object && PortNameRegex.IsMatch(r.BrowseName.Name ?? ""));
                     if (ports == 0) continue;
-                    return ReadIdentity(session, node, ports);
+                    return await ReadIdentityAsync(session, node, ports, cts.Token).ConfigureAwait(false);
                 }
                 return null;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("Comtrol OPC UA: identifying {Endpoint} failed: {Error}", endpointUrl, ex.Message);
                 return null;
             }
             finally
             {
-                client.Disconnect();
+                await client.DisconnectAsync().ConfigureAwait(false);
             }
         }
 
         /// <summary>Writes PDout of <paramref name="port" />.</summary>
-        public OpcUaOutcome WriteProcessDataOut(int port, byte[] data)
+        public async Task<OpcUaOutcome> WriteProcessDataOutAsync(int port, byte[] data, CancellationToken ct = default)
         {
             var nodes = GetPort(port);
             var session = _session;
@@ -654,10 +693,12 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 {
                     new WriteValue { NodeId = nodes.PdOut, AttributeId = Attributes.Value, Value = new DataValue(new Variant(data)) }
                 };
-                var results = Run(session.WriteAsync(null, write, Timeout())).Results;
+                StatusCodeCollection results;
+                using (var op = Operation(ct))
+                    results = (await session.WriteAsync(null, write, op.Token).ConfigureAwait(false)).Results;
                 return StatusCode.IsGood(results[0]) ? OpcUaOutcome.Ok : OpcUaOutcome.NotAvailable;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Debug("Comtrol OPC UA: writing PDout of port {Port} failed: {Error}", port, ex.Message);
                 return OpcUaOutcome.NotAvailable;
@@ -697,7 +738,8 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         private const int MaxEventsPerFetch = 16;
 
         /// <summary>Reads the port's event queue ("Event Read") while the master reports unread events.</summary>
-        private void FetchEvents(ISession session, PortNodes nodes, DataValue unread)
+        private static async Task FetchEventsAsync(ISession session, PortNodes nodes, DataValue unread,
+            CancellationToken ct)
         {
             if (nodes.EventRead is not { } method || !StatusCode.IsGood(unread.StatusCode) ||
                 !TryToInt(unread.Value, out var count) || count <= 0)
@@ -708,7 +750,9 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 {
                     var request = new CallMethodRequestCollection
                         { new CallMethodRequest { ObjectId = method.Object, MethodId = method.Method } };
-                    var result = Run(session.CallAsync(null, request, Timeout())).Results[0];
+                    CallMethodResult result;
+                    using (var op = Operation(ct))
+                        result = (await session.CallAsync(null, request, op.Token).ConfigureAwait(false)).Results[0];
                     var outputs = result.OutputArguments.Select(v => v.Value).ToList();
                     if (!StatusCode.IsGood(result.StatusCode) || outputs.Count <= EventOutCode ||
                         !TryToInt(outputs[EventOutCode], out var code) || code == 0)
@@ -719,7 +763,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                     nodes.Events.Enqueue(new OpcUaIoLinkEvent((ushort)code, (byte)type, (byte)mode, DateTime.UtcNow,
                         (byte)instance, outputs[EventOutLocal] is true));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     Log.Debug("Comtrol OPC UA: reading an event failed: {Error}", ex.Message);
                     return;
@@ -730,7 +774,7 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
         // Field order of the event filter's select clauses.
         private const int FieldSourceNode = 0, FieldSourceName = 1, FieldTime = 2, FieldSeverity = 3, FieldFirstCode = 4;
 
-        private void SubscribeToEvents()
+        private async Task SubscribeToEventsAsync(CancellationToken ct)
         {
             var session = _session;
             if (session == null) return;
@@ -765,10 +809,11 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
                 item.Notification += EventNotification;
                 subscription.AddItem(item);
                 session.AddSubscription(subscription);
-                Run(subscription.CreateAsync(Timeout()));
+                using (var op = Operation(ct))
+                    await subscription.CreateAsync(op.Token).ConfigureAwait(false);
                 _eventSubscription = subscription;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Warning("Comtrol OPC UA: event subscription failed, no IO-Link events available: {Error}", ex.Message);
                 _eventSubscription = null;
@@ -863,17 +908,21 @@ namespace OneDevice.Master.IoLink.Products.Comtrol
             }
         }
 
-        // The HAL interface is synchronous: block on the stack's async calls (it uses no synchronization context).
-        private static T Run<T>(Task<T> task) => task.GetAwaiter().GetResult();
-        private static void Run(Task task) => task.GetAwaiter().GetResult();
-        private static T Run<T>(ValueTask<T> task) => task.AsTask().GetAwaiter().GetResult();
-        private static void Run(ValueTask task) => task.AsTask().GetAwaiter().GetResult();
-
         // The stack logs through Microsoft.Extensions.Logging; without providers its output is dropped (errors are
         // reported through Serilog here).
         private static readonly ITelemetryContext Telemetry = DefaultTelemetry.Create(_ => { });
-        private static CancellationToken Timeout() => new CancellationTokenSource(OperationTimeout).Token;
         private static readonly TimeSpan OperationTimeout = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        ///     Token for one stack call: cancelled by the caller, or after <see cref="OperationTimeout" /> when the master
+        ///     does not answer. Dispose it after the call.
+        /// </summary>
+        private static CancellationTokenSource Operation(CancellationToken ct)
+        {
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(OperationTimeout);
+            return cts;
+        }
 
         public void Dispose() => Disconnect();
     }

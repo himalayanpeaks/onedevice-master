@@ -28,6 +28,9 @@ public class LiftEthernetMasterTests
         public readonly Dictionary<string, Func<string?, (HttpStatusCode, string)>> Routes = new();
         public readonly List<(string Route, string? Body)> Requests = new();
 
+        /// <summary>Routes that never answer (master stopped responding): the request ends only when cancelled.</summary>
+        public readonly HashSet<string> Hanging = new();
+
         public void On(string route, HttpStatusCode status, string body) => Routes[route] = _ => (status, body);
         public void On(string route, string body) => On(route, HttpStatusCode.OK, body);
 
@@ -45,8 +48,13 @@ public class LiftEthernetMasterTests
             };
         }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
-            CancellationToken cancellationToken) => Task.FromResult(Send(request, cancellationToken));
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (Hanging.Contains($"{request.Method} {request.RequestUri!.PathAndQuery}"))
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            return Send(request, cancellationToken);
+        }
     }
 
     /// <summary>Exposes the announcer poll for the tests.</summary>
@@ -86,12 +94,14 @@ public class LiftEthernetMasterTests
         return $"{{\"lastSequence\":{last},\"events\":[{string.Join(",", items)}]}}";
     }
 
-    private static (TestableMaster master, FakeMaster fake) Connected(long lastEventSequence = 0)
+    private static (TestableMaster master, FakeMaster fake) Connected(long lastEventSequence = 0,
+        Action<TestableMaster>? configure = null)
     {
         var fake = new FakeMaster();
         fake.On($"GET {Api}masters/1/identification", MasterIdent);
         fake.On($"GET {Api}events?since=2147483647&top=1", Events(lastEventSequence));
         var master = new TestableMaster(fake);
+        configure?.Invoke(master);
         Assert.Equal(OneDevice.Module.Definition.ConnectionError.NoError, master.Open("192.168.10.2", new AcceptAll()));
         return (master, fake);
     }
@@ -371,6 +381,117 @@ public class LiftEthernetMasterTests
             master.ReadEvent(out var number, out var code, out _, out _, out _, out _, out _, out _));
         Assert.Equal(1, number);
         Assert.Equal(0xFF26, code);
+    }
+
+    // ---------------------------------------------------------------- IMasterHALAsync
+
+    [Fact]
+    public async Task OpenAsync_And_ReadRecordAsync()
+    {
+        var fake = new FakeMaster();
+        fake.On($"GET {Api}masters/1/identification", MasterIdent);
+        fake.On($"GET {Api}devices/master1port1/parameters/16/value",
+            "{\"value\":[80,101,112,112,101,114,108,43,70,117,99,104,115]}");
+        IMasterHALAsync master = new LiftEthernetMaster(fake);
+
+        Assert.Equal(OneDevice.Module.Definition.ConnectionError.NoError,
+            await master.OpenAsync("192.168.10.2", new AcceptAll()));
+        var read = await master.ReadRecordAsync(16, 0);
+
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, read.Status);
+        Assert.Equal("Pepperl+Fuchs", Encoding.ASCII.GetString(read.Data));
+        Assert.Equal(0, read.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ReadRecordAsync_IoLinkError_IsSplitIntoErrorAndAdditionalCode()
+    {
+        var (master, fake) = Connected();
+        fake.On($"GET {Api}devices/master1port1/parameters/16/subindices/1/value", HttpStatusCode.InternalServerError,
+            "{\"code\":500,\"message\":\"IO-Link error\",\"iolinkError\":{\"code\":32786,\"message\":\"Subindex not available\"}}");
+
+        var read = await master.ReadRecordAsync(16, 1);
+
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_DEVICE_ERROR, read.Status);
+        Assert.Empty(read.Data);
+        Assert.Equal(0x80, read.ErrorCode);
+        Assert.Equal(0x12, read.AdditionalCode);
+    }
+
+    [Fact]
+    public async Task WriteRecordAsync_PostsByteArray()
+    {
+        var (master, fake) = Connected();
+        fake.On($"POST {Api}devices/master1port1/parameters/24/value", HttpStatusCode.NoContent, "");
+
+        var write = await master.WriteRecordAsync(24, 0, [76, 105, 102, 116]);
+
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, write.Status);
+        Assert.Equal("{\"value\":[76,105,102,116]}", fake.Requests.Last().Body);
+    }
+
+    [Fact]
+    public async Task GetModeAsync_And_GetSensorStatusAsync_MatchTheSyncResults()
+    {
+        var (master, fake) = Connected();
+        fake.On($"GET {Api}masters/1/ports/1/status", StatusOperate);
+        fake.On($"GET {Api}masters/1/ports/1/configuration", ConfigAuto);
+
+        var mode = await master.GetModeAsync();
+        var sync = master.GetMode(out _, out var deviceId, out var vendorId, out _, out var actual, out var state,
+            out var cycle, out var baud);
+        var status = await master.GetSensorStatusAsync();
+
+        Assert.Equal(sync, mode.Status);
+        Assert.Equal(deviceId, mode.DeviceId);
+        Assert.Equal(vendorId, mode.VendorId);
+        Assert.Equal(actual, mode.ActualMode);
+        Assert.Equal(state, mode.SensorState);
+        Assert.Equal(cycle, mode.MasterCycle);
+        Assert.Equal(baud, mode.BaudRate);
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, status.Status);
+        Assert.Equal(0x89u, status.SensorStatus); // StateKnown | PdValid | Connected
+    }
+
+    [Fact]
+    public async Task ReadRecordAsync_Cancelled_AbortsARequestTheMasterNeverAnswers()
+    {
+        var (master, fake) = Connected(); // RestTimeout 5 s
+        fake.Hanging.Add($"GET {Api}devices/master1port1/parameters/16/value");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => master.ReadRecordAsync(16, 0, cts.Token));
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task ReadRecordAsync_HttpTimeout_IsAReturnCode_NotAnException()
+    {
+        var (master, fake) = Connected(configure: m => m.RestTimeout = TimeSpan.FromMilliseconds(200));
+        fake.Hanging.Add($"GET {Api}devices/master1port1/parameters/16/value");
+
+        var read = await master.ReadRecordAsync(16, 0);
+
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_CONNECTION_LOST, read.Status);
+    }
+
+    [Fact]
+    public async Task ConnectSensorWithMasterAsync_Cancelled_StopsWaitingForOperate()
+    {
+        var (master, fake) = Connected();
+        master.OperateTimeout = TimeSpan.FromSeconds(10);
+        master.NoDeviceSettleTime = TimeSpan.FromSeconds(10);
+        fake.On($"POST {Api}masters/1/ports/1/configuration", ConfigAuto);
+        fake.On($"GET {Api}masters/1/ports/1/status", StatusOperate.Replace("\"OPERATE\"", "\"NO_DEVICE\""));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            master.ConnectSensorWithMasterAsync(ct: cts.Token));
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
     }
 
     [Fact]
