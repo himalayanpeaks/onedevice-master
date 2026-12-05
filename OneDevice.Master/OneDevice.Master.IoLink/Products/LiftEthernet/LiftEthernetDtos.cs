@@ -23,7 +23,9 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         string? HardwareRevision,
         string? FirmwareRevision,
         string? IoLinkRevision,
-        int NumberOfPorts);
+        int NumberOfPorts,
+        string? VendorId = null,   // 4 hex digits, e.g. "4C46" (firmware 0.3.0+)
+        string? ProductId = null); // 4 hex digits, e.g. "0001"
 
     internal sealed record PortStatusDto(
         int PortNumber,

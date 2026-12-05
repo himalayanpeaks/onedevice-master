@@ -178,6 +178,20 @@ public class LiftEthernetMasterTests
     }
 
     [Fact]
+    public void ConnectSensorWithMaster_EmptyPort_IsOk_OnceNoDeviceIsSettled()
+    {
+        var (master, fake) = Connected();
+        master.OperateTimeout = TimeSpan.FromSeconds(5);
+        master.NoDeviceSettleTime = TimeSpan.FromMilliseconds(300);
+        fake.On($"POST {Api}masters/1/ports/1/configuration", ConfigAuto);
+        fake.On($"GET {Api}masters/1/ports/1/status", StatusOperate.Replace("\"OPERATE\"", "\"NO_DEVICE\""));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ConnectSensorWithMaster());
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
     public void ReadRecord_WholeRecord()
     {
         var (master, fake) = Connected();

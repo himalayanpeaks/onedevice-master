@@ -59,6 +59,13 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         /// <summary>How long <see cref="ConnectSensorWithMaster" /> waits for OPERATE (default 5 s).</summary>
         public TimeSpan OperateTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
+        /// <summary>
+        ///     How long a port must report NO_DEVICE before <see cref="ConnectSensorWithMaster" /> treats it as empty and
+        ///     returns <c>RETURN_OK</c> (default 2.5 s; a device answers the wake-up within about 1 s). The port is then
+        ///     configured and connects by itself when a device is plugged in, as on the TMG master.
+        /// </summary>
+        public TimeSpan NoDeviceSettleTime { get; set; } = TimeSpan.FromSeconds(2.5);
+
         /// <summary>Process-data poll interval in milliseconds (default 50 ms = 20 Hz).</summary>
         public uint ProcessDataReadDelayMs { get; set; } = 50;
 
@@ -403,6 +410,7 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
         {
             var deadline = DateTime.UtcNow + OperateTimeout;
             string? lastStatus = null;
+            DateTime? noDeviceSince = null;
             while (true)
             {
                 var status = _rest?.GetPortStatus(PhysicalPort);
@@ -411,6 +419,17 @@ namespace OneDevice.Master.IoLink.Products.LiftEthernet
                     lastStatus = status.Value.Value.StatusInfo;
                     if (lastStatus == "OPERATE" || (preoperateIsEnough && lastStatus == "PREOPERATE"))
                         return t_eInternal_Return_Codes.RETURN_OK;
+                    // Empty port: configured, just nothing plugged in.
+                    if (lastStatus == "NO_DEVICE")
+                    {
+                        noDeviceSince ??= DateTime.UtcNow;
+                        if (DateTime.UtcNow - noDeviceSince >= NoDeviceSettleTime)
+                        {
+                            Log.Information("Lift Ethernet port {Port}: no device connected", PhysicalPort);
+                            return t_eInternal_Return_Codes.RETURN_OK;
+                        }
+                    }
+                    else noDeviceSince = null;
                 }
                 else if (status == null || status.Value.Outcome == LiftRestOutcome.CommunicationError)
                     return t_eInternal_Return_Codes.RETURN_CONNECTION_LOST;
