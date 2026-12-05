@@ -17,6 +17,11 @@ namespace OneDevice.Master.Factory
         ///     channel (SelectSensorAtPort) is the node-ID.
         /// </summary>
         IxxatCanOpen = 2,
+        /// <summary>
+        ///     Lift Ethernet IO-Link master (STM32H753 + MAX14819, REST API), see
+        ///     <see cref="IoLink.Products.LiftEthernet.LiftEthernetMaster" />.
+        /// </summary>
+        LiftEthernetMaster = 3,
     }
     public class MasterFactory
     {
@@ -31,6 +36,9 @@ namespace OneDevice.Master.Factory
                     return new Device("master", validator ?? new ComportValidator(), deviceHAL, descriptor);
                 case MasterType.ComtrolMaster:
                     // Init string: IP address of the master, optionally with the OPC UA port ("192.168.1.10:4840").
+                    return new Device("master", validator ?? new IpAddressValidator(), deviceHAL, descriptor);
+                case MasterType.LiftEthernetMaster:
+                    // Init string: IP address of the master, optionally with the HTTP port ("192.168.10.2:80").
                     return new Device("master", validator ?? new IpAddressValidator(), deviceHAL, descriptor);
             }
             return null;
