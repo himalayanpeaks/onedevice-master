@@ -1,0 +1,23 @@
+// IO-Link JSON Integration (order no. 10.222), plain spec. Every field is optional; a missing field keeps this value.
+{
+  "name": "IO-Link JSON Integration (plain spec)",
+  "untested": false,
+  "scheme": "http",
+  "defaultHttpPort": null,
+  "basePath": "/iolink/v1",
+  "masterNumber": 1,
+  "ports": { "count": null, "first": 1 },
+  "deviceAlias": { "mode": "template", "template": "master{master}port{port}" },
+  "auth": { "type": "none" },
+  "endpoints": {
+    "gatewayIdentification": true,
+    "portConfigurationWrite": true,
+    "processDataOutRead": true,
+    "events": true
+  },
+  "processData": { "read": "getData" },
+  "events": { "source": "gateway", "window": 32 },
+  "polling": { "processDataMs": 50, "eventsMs": 200 },
+  "timeouts": { "requestMs": 5000, "operateMs": 5000 },
+  "serializeRequests": true
+}

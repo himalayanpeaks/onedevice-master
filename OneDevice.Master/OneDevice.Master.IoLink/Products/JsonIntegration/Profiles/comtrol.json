@@ -1,0 +1,12 @@
+// Comtrol IO-Link master (MultiLink firmware) over its JSON Integration REST API.
+// UNTESTED with JsonIntegrationMaster: the values follow the repo's ComtrolRestClient (basic auth, alias looked up
+// with GET /devices, process data via /processdata/value), not a run against hardware.
+{
+  "name": "Comtrol IO-Link master (untested)",
+  "untested": true,
+  "basePath": "/iolink/v1",
+  "masterNumber": 1,
+  "deviceAlias": { "mode": "resolve" },
+  "auth": { "type": "basic" },
+  "processData": { "read": "combined" }
+}
