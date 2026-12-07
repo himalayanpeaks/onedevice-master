@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageIcon>icon.png</PackageIcon>
+    <Description>CANopen node test cases for OneDevice (CiA 301 / CiA 306, EDS-described nodes) and the CANopen test target adapter. Runs on any master: the Agent, the Portal or a CI runner.</Description>
+    <!-- New package: no published baseline to validate against yet. -->
+    <EnablePackageValidation>false</EnablePackageValidation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DeviceDescriptor.CanOpen" Version="4.6.1" />
+    <None Include="icon.png" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OneDevice.Master.Testing.UnitTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OneDevice.Master.Testing\OneDevice.Master.Testing.csproj" />
+  </ItemGroup>
+
+</Project>

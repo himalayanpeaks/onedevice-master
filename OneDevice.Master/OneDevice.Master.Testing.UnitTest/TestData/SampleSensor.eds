@@ -1,0 +1,269 @@
+; Hand-written EDS for unit tests: covers VAR / ARRAY / RECORD objects, every access type,
+; 64-bit types, limits, $NODEID defaults, octal and hex numbers.
+[FileInfo]
+FileName=SampleSensor.eds
+FileVersion=1
+FileRevision=2
+EDSVersion=4.0
+Description=OneDevice sample CANopen sensor
+CreationTime=10:00AM
+CreationDate=12-01-2026
+CreatedBy=OneDevice
+
+[DeviceInfo]
+VendorName=OneDevice Test GmbH
+VendorNumber=0x000001AB
+ProductName=Sample Inclinometer
+ProductNumber=0x00010203
+RevisionNumber=0x00020001
+OrderCode=SI-1000
+BaudRate_10=0
+BaudRate_20=0
+BaudRate_50=0
+BaudRate_125=1
+BaudRate_250=1
+BaudRate_500=1
+BaudRate_800=0
+BaudRate_1000=1
+SimpleBootUpMaster=0
+SimpleBootUpSlave=1
+Granularity=8
+DynamicChannelsSupported=0
+GroupMessaging=0
+NrOfRXPDO=0
+NrOfTXPDO=2
+LSS_Supported=1
+
+[DummyUsage]
+Dummy0001=0
+
+[Comments]
+Lines=1
+Line1=Test file
+
+[MandatoryObjects]
+SupportedObjects=3
+1=0x1000
+2=0x1001
+3=0x1018
+
+[1000]
+ParameterName=Device type
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00080196
+PDOMapping=0
+
+[1001]
+ParameterName=Error register
+ObjectType=0x7
+DataType=0x0005
+AccessType=ro
+DefaultValue=0
+PDOMapping=1
+
+[1018]
+ParameterName=Identity object
+ObjectType=0x9
+SubNumber=5
+
+[1018sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x7
+DataType=0x0005
+AccessType=const
+DefaultValue=4
+PDOMapping=0
+
+[1018sub1]
+ParameterName=Vendor-ID
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x000001AB
+PDOMapping=0
+
+[1018sub2]
+ParameterName=Product code
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00010203
+PDOMapping=0
+
+[1018sub3]
+ParameterName=Revision number
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00020001
+PDOMapping=0
+
+[1018sub4]
+ParameterName=Serial number
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+PDOMapping=0
+
+[OptionalObjects]
+SupportedObjects=4
+1=0x1008
+2=0x1017
+3=0x1800
+4=0x1A00
+
+[1008]
+ParameterName=Manufacturer device name
+ObjectType=0x7
+DataType=0x0009
+AccessType=const
+DefaultValue=SI-1000
+PDOMapping=0
+
+[1017]
+ParameterName=Producer heartbeat time
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+DefaultValue=1000
+LowLimit=0
+HighLimit=65535
+PDOMapping=0
+
+[1800]
+ParameterName=TPDO1 communication parameter
+ObjectType=0x9
+SubNumber=3
+
+[1800sub0]
+ParameterName=Highest sub-index supported
+ObjectType=0x7
+DataType=0x0005
+AccessType=const
+DefaultValue=2
+PDOMapping=0
+
+[1800sub1]
+ParameterName=COB-ID used by TPDO
+ObjectType=0x7
+DataType=0x0007
+AccessType=rw
+DefaultValue=$NODEID+0x180
+PDOMapping=0
+
+[1800sub2]
+ParameterName=Transmission type
+ObjectType=0x7
+DataType=0x0005
+AccessType=rw
+DefaultValue=0xFE
+PDOMapping=0
+
+[1A00]
+ParameterName=TPDO1 mapping parameter
+ObjectType=0x9
+SubNumber=3
+
+[1A00sub0]
+ParameterName=Number of mapped objects
+ObjectType=0x7
+DataType=0x0005
+AccessType=rw
+DefaultValue=2
+PDOMapping=0
+
+[1A00sub1]
+ParameterName=Mapped object 1
+ObjectType=0x7
+DataType=0x0007
+AccessType=rw
+DefaultValue=0x60100010
+PDOMapping=0
+
+[1A00sub2]
+ParameterName=Mapped object 2
+ObjectType=0x7
+DataType=0x0007
+AccessType=rw
+DefaultValue=0x60200020
+PDOMapping=0
+
+[ManufacturerObjects]
+SupportedObjects=4
+1=0x2000
+2=0x2001
+3=0x2100
+4=0x2200
+
+[2000]
+ParameterName=Filter time
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+DefaultValue=010
+LowLimit=1
+HighLimit=0x3E8
+PDOMapping=0
+
+[2001]
+ParameterName=Zero offset
+ObjectType=0x7
+DataType=0x0003
+AccessType=rww
+DefaultValue=0xFFFF
+LowLimit=-1000
+HighLimit=1000
+PDOMapping=1
+
+[2100]
+ParameterName=Operating hours
+ObjectType=0x7
+DataType=0x001B
+AccessType=ro
+DefaultValue=0
+PDOMapping=0
+
+[2200]
+ParameterName=Calibration
+ObjectType=0x8
+SubNumber=3
+
+[2200sub0]
+ParameterName=Number of entries
+ObjectType=0x7
+DataType=0x0005
+AccessType=const
+DefaultValue=2
+PDOMapping=0
+
+[2200sub1]
+ParameterName=Gain
+ObjectType=0x7
+DataType=0x0008
+AccessType=rw
+DefaultValue=1.5
+PDOMapping=0
+
+[2200sub2]
+ParameterName=Reset counter
+ObjectType=0x7
+DataType=0x0007
+AccessType=wo
+PDOMapping=0
+
+[6010]
+ParameterName=Slope long16
+ObjectType=0x7
+DataType=0x0003
+AccessType=ro
+DefaultValue=0
+PDOMapping=1
+
+[6020]
+ParameterName=Temperature
+ObjectType=0x7
+DataType=0x0011
+AccessType=ro
+PDOMapping=1
