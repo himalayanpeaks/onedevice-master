@@ -128,12 +128,14 @@ public sealed record DeviceModel(
         return new DeviceModel(TestProtocols.CanOpen, vendorId, productCode, identity, parameters, source, info);
     }
 
-    private static DeviceParameter FromIoddVariable(IoLinkVariable v) => new(
+    /// <summary>One IODD variable as a snapshot parameter (for a caller that has the variables, not the descriptor).</summary>
+    public static DeviceParameter FromIoddVariable(IoLinkVariable v) => new(
         v.Name, v.Index, v.Subindex, v.Access, v.DataType, v.LengthInBits, v.Offset, v.Minimum, v.Maximum, v.Default,
         v.Valid, v.IsSubIndexSupported, v.ValidDisplayTexts,
         string.IsNullOrWhiteSpace(v.DisplayName) ? null : v.DisplayName);
 
-    private static DeviceParameter FromEdsVariable(CanOpenVariable v) => new(
+    /// <summary>One EDS entry as a snapshot parameter.</summary>
+    public static DeviceParameter FromEdsVariable(CanOpenVariable v) => new(
         v.Name, v.Index, v.Subindex, v.Access, v.DataType, v.LengthInBits, 0, v.Minimum, v.Maximum, v.Default, v.Valid,
         true, null, string.IsNullOrWhiteSpace(v.DisplayName) ? null : v.DisplayName, v.ObjectName, v.CanOpenDataType,
         v.EdsAccess);
