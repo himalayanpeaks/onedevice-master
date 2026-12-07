@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageIcon>icon.png</PackageIcon>
+    <Description>IO-Link device test cases for OneDevice (IO-Link Test Specification 10.032) and the IO-Link test target adapter. Runs on any master: the Agent, the Portal or a CI runner.</Description>
+    <!-- New package: no published baseline to validate against yet. -->
+    <EnablePackageValidation>false</EnablePackageValidation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DeviceDescriptor.IoLink" Version="4.6.1" />
+    <None Include="icon.png" Pack="true" PackagePath="" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OneDevice.Master.Testing.UnitTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OneDevice.Master.Testing\OneDevice.Master.Testing.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -9,6 +9,9 @@ Its public API, which consumers rely on, is described in docs/API.md. Read that 
 - `OneDevice.Master.IoLink` (package): IO-Link `Device`, HAL interfaces `IMasterHAL`/`IMasterHALAsync`, products: `TmgMaster2` (USB), `Comtrol/` (OPC UA + REST), `LiftEthernet/` (own STM32 Ethernet master, REST), `JsonIntegration/` (any master with the IO-Link JSON Integration REST API; vendor differences in a JSON profile, built-ins embedded from `Profiles/*.json`). Events in `Events/`.
 - `OneDevice.Master.CanOpen` (package): CANopen `Device` (SDO, NMT, TPDO, EMCY), `ICanOpenMasterHAL`, `CanOpenMaster` on Ixxat adapters.
 - `OneDevice.Master.Factory` (package): `MasterFactory` + `MasterType` enum.
+- `OneDevice.Master.Testing` (package): device test cases, protocol-neutral: `ITestTarget`/`AccessResult`, the JSON device snapshot `DeviceModel` (from an IODD or EDS descriptor), `IDeviceTest`, `TestRunner`, results as JSON or JUnit XML. Depends only on DeviceDescriptor, not on the master packages.
+- `OneDevice.Master.IoLink.Testing` (package): IO-Link test cases (IO-Link Test Specification 10.032 V1.1.4), `IoLinkTestTarget`, ISDU error mapping.
+- `OneDevice.Master.CanOpen.Testing` (package): CANopen test cases (CiA 301), `CanOpenTestTarget`, SDO abort mapping.
 - Not packed: `*.UnitTest` (xUnit + Moq), `Example`, `ConsoleClient`, `IoLink.gRPC` (gRPC + Azure IoT Hub host; see its *.md guides).
 
 ## Build and test
@@ -21,6 +24,7 @@ Its public API, which consumers rely on, is described in docs/API.md. Read that 
 - A new master product implements the protocol HAL interface (`IMasterHAL` or `ICanOpenMasterHAL`) and gets a `MasterType` value plus a factory branch.
 - Parameters are addressed by name from the device descriptor; keep the generic `IMaster` methods protocol-neutral.
 - Keep the DeviceDescriptor.* package references on the same version.
+- Device test cases (`*.Testing`): keep the ids, names, purposes and spec references of the specification. A case that writes stores every parameter first and writes it back in a `finally` block, also when the run was cancelled; index 0 (Direct Parameter Page 1) is never written. A case reaches the device only through `ITestTarget`, never through a master type.
 
 ## Keeping docs current
 - After changing any public type, member, or package dependency/version, update docs/API.md in the same change.
@@ -28,4 +32,5 @@ Its public API, which consumers rely on, is described in docs/API.md. Read that 
 
 ## Current status
 - IO-Link (TMG, Comtrol, Lift Ethernet, generic JSON Integration) and CANopen (Ixxat) masters available through `MasterFactory`. JSON Integration: built-in profiles `default` (plain spec) and `comtrol` (untested); not yet in the agent's MasterCatalog.
+- Device testing packages (3.5.0, Dec 2026, onedevice-portal issue #5): the first three test cases moved here from the Portal — `SDCI_TC_0149` (read-only), `SDCI_TC_0152` (writes and restores), `CANOPEN_TC_IDENT` — with the target interface, the snapshot and the runner. 53 unit tests, ported from the Portal's. Run by the Agent (0.13.0) and offered by the Portal (0.14.0); tested 2026-12-07 through the Agent with a TMG USB master + UB6000: same verdicts and checks as the Portal gave before the move, every written parameter restored. `CANOPEN_TC_IDENT` only against the simulated node (no CANopen hardware). The remaining Portal cases move here one at a time.
 - Dependencies: OneDevice.Module 1.2.1, DeviceDescriptor 4.6.1. Known gaps: see "Open issues" in docs/API.md.
