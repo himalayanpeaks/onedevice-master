@@ -22,6 +22,12 @@ namespace OneDevice.Master.Factory
         ///     <see cref="IoLink.Products.LiftEthernet.LiftEthernetMaster" />.
         /// </summary>
         LiftEthernetMaster = 3,
+        /// <summary>
+        ///     Any IO-Link master with the IO-Link JSON Integration REST API, see
+        ///     <see cref="IoLink.Products.JsonIntegration.JsonIntegrationMaster" />. Vendor differences come from a
+        ///     <see cref="IoLink.Products.JsonIntegration.JsonIntegrationProfile" />.
+        /// </summary>
+        JsonIntegration = 4,
     }
     public class MasterFactory
     {
@@ -39,6 +45,10 @@ namespace OneDevice.Master.Factory
                     return new Device("master", validator ?? new IpAddressValidator(), deviceHAL, descriptor);
                 case MasterType.LiftEthernetMaster:
                     // Init string: IP address of the master, optionally with the HTTP port ("192.168.10.2:80").
+                    return new Device("master", validator ?? new IpAddressValidator(), deviceHAL, descriptor);
+                case MasterType.JsonIntegration:
+                    // Init string: IP address of the master, optionally with the HTTP port ("192.168.1.10:8080");
+                    // http or https comes from the master's profile.
                     return new Device("master", validator ?? new IpAddressValidator(), deviceHAL, descriptor);
             }
             return null;

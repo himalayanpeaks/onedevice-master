@@ -18,6 +18,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Products\JsonIntegration\Profiles\*.json" LogicalName="OneDevice.Master.IoLink.JsonIntegration.Profiles.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\OneDevice.Master.Abstract\OneDevice.Master.Abstract.csproj" />
   </ItemGroup>
 

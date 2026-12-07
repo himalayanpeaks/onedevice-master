@@ -6,7 +6,7 @@ Its public API, which consumers rely on, is described in docs/API.md. Read that 
 
 ## Layout (OneDevice.Master/OneDevice.Master.sln)
 - `OneDevice.Master.Abstract` (package): `IMaster`, `CommonDevice<,,>` (name-based parameter access via the descriptor), `CommonDeviceParams`, channels, `Contracts/Definition` (error codes, modes).
-- `OneDevice.Master.IoLink` (package): IO-Link `Device`, HAL interfaces `IMasterHAL`/`IMasterHALAsync`, products: `TmgMaster2` (USB), `Comtrol/` (OPC UA + REST), `LiftEthernet/` (own STM32 Ethernet master, REST). Events in `Events/`.
+- `OneDevice.Master.IoLink` (package): IO-Link `Device`, HAL interfaces `IMasterHAL`/`IMasterHALAsync`, products: `TmgMaster2` (USB), `Comtrol/` (OPC UA + REST), `LiftEthernet/` (own STM32 Ethernet master, REST), `JsonIntegration/` (any master with the IO-Link JSON Integration REST API; vendor differences in a JSON profile, built-ins embedded from `Profiles/*.json`). Events in `Events/`.
 - `OneDevice.Master.CanOpen` (package): CANopen `Device` (SDO, NMT, TPDO, EMCY), `ICanOpenMasterHAL`, `CanOpenMaster` on Ixxat adapters.
 - `OneDevice.Master.Factory` (package): `MasterFactory` + `MasterType` enum.
 - `OneDevice.Master.Testing` (package): device test cases, protocol-neutral: `ITestTarget`/`AccessResult`, the JSON device snapshot `DeviceModel` (from an IODD or EDS descriptor), `IDeviceTest`, `TestRunner`, results as JSON or JUnit XML. Depends only on DeviceDescriptor, not on the master packages.
@@ -31,6 +31,6 @@ Its public API, which consumers rely on, is described in docs/API.md. Read that 
 - Before finishing a task, update "Current status" below.
 
 ## Current status
-- IO-Link (TMG, Comtrol, Lift Ethernet) and CANopen (Ixxat) masters available through `MasterFactory`.
+- IO-Link (TMG, Comtrol, Lift Ethernet, generic JSON Integration) and CANopen (Ixxat) masters available through `MasterFactory`. JSON Integration: built-in profiles `default` (plain spec) and `comtrol` (untested); not yet in the agent's MasterCatalog.
 - Device testing packages (3.5.0, Dec 2026, onedevice-portal issue #5): the first three test cases moved here from the Portal — `SDCI_TC_0149` (read-only), `SDCI_TC_0152` (writes and restores), `CANOPEN_TC_IDENT` — with the target interface, the snapshot and the runner. 53 unit tests, ported from the Portal's. Run by the Agent (0.13.0) and offered by the Portal (0.14.0); tested 2026-12-07 through the Agent with a TMG USB master + UB6000: same verdicts and checks as the Portal gave before the move, every written parameter restored. `CANOPEN_TC_IDENT` only against the simulated node (no CANopen hardware). The remaining Portal cases move here one at a time.
 - Dependencies: OneDevice.Module 1.2.1, DeviceDescriptor 4.6.1. Known gaps: see "Open issues" in docs/API.md.
