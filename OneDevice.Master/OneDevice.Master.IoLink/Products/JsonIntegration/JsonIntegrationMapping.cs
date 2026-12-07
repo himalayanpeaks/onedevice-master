@@ -119,9 +119,47 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
         /// <summary>Port (master) event: the origin names no device.</summary>
         public static bool IsPortEvent(JiEventDto e) => string.IsNullOrEmpty(e.Origin?.DeviceAlias);
 
-        /// <summary>Identity of a log entry. The log has no sequence numbers, so equal entries are told apart by count.</summary>
-        public static string Fingerprint(JiEventDto e) =>
-            $"{e.Time}|{e.Severity}|{e.Origin?.MasterNumber}|{e.Origin?.PortNumber}|{e.Origin?.DeviceAlias}|" +
-            $"{e.Message?.Code}|{e.Message?.Mode}|{e.Message?.Text}";
+        /// <summary>
+        ///     Identity of a log entry: time + code + origin. The log has no sequence numbers; two entries with the same
+        ///     key are the same event.
+        /// </summary>
+        public static string EventKey(JiEventDto e) =>
+            $"{e.Time}|{e.Message?.Code}|{e.Origin?.Gateway}|{e.Origin?.MasterNumber}|{e.Origin?.PortNumber}|" +
+            $"{e.Origin?.DeviceAlias}";
+
+        /// <summary>
+        ///     Parses an event <c>time</c>: absolute (<c>2018-05-18T07:31:54.123Z</c>) or relative to the start of the
+        ///     system (ISO 8601 duration, <c>P3Y6M4DT12H30M17.123S</c>). Null if it is neither.
+        /// </summary>
+        public static EventTime? ParseEventTime(string? time)
+        {
+            if (string.IsNullOrWhiteSpace(time)) return null;
+            time = time.Trim();
+            if (time[0] == 'P')
+            {
+                try
+                {
+                    return new EventTime(true, System.Xml.XmlConvert.ToTimeSpan(time).Ticks);
+                }
+                catch (FormatException)
+                {
+                    return null;
+                }
+                catch (OverflowException)
+                {
+                    return null;
+                }
+            }
+            return DateTimeOffset.TryParse(time, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var absolute)
+                ? new EventTime(false, absolute.UtcTicks)
+                : null;
+        }
+
+        /// <summary>An event time in ticks; absolute (UTC) and relative times can't be compared with each other.</summary>
+        internal readonly record struct EventTime(bool Relative, long Ticks)
+        {
+            public bool IsComparableTo(EventTime other) => Relative == other.Relative;
+        }
     }
 }

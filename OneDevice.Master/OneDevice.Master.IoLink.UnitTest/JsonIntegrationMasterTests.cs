@@ -89,7 +89,7 @@ public class JsonIntegrationMasterTests
         }
     }
 
-    private const string Api = "/iolink/v1/";
+    private const string Api = "/iolink/v2/";
     private const string Port1 = Api + "masters/1/ports/1/";
     private const string Device1 = Api + "devices/master1port1/";
     private const string EventLog = Api + "gateway/events?bottom=32";
@@ -152,7 +152,7 @@ public class JsonIntegrationMasterTests
         var p = JsonIntegrationProfile.Default;
 
         Assert.Equal("http", p.Scheme);
-        Assert.Equal("/iolink/v1", p.BasePath);
+        Assert.Equal("/iolink/v2", p.BasePath);
         Assert.Equal(1, p.MasterNumber);
         Assert.Null(p.Ports.Count);
         Assert.Equal(1, p.Ports.First);
@@ -187,10 +187,10 @@ public class JsonIntegrationMasterTests
     public void Profile_Parse_KeepsDefaultsForMissingFields()
     {
         var p = JsonIntegrationProfile.Parse(
-            "// comment\n{\"basePath\":\"/iolink/v2\",\"ports\":{\"count\":8},\"auth\":{\"type\":\"token\"}," +
+            "// comment\n{\"basePath\":\"/iolink/v1\",\"ports\":{\"count\":8},\"auth\":{\"type\":\"token\"}," +
             "\"polling\":{\"processDataMs\":20},}");
 
-        Assert.Equal("/iolink/v2", p.BasePath);
+        Assert.Equal("/iolink/v1", p.BasePath);
         Assert.Equal(8, p.Ports.Count);
         Assert.Equal(1, p.Ports.First);
         Assert.Equal(JsonIntegrationAuth.Token, p.Auth.Type);
@@ -223,8 +223,8 @@ public class JsonIntegrationMasterTests
     public void Open_ReadsIdentification_PortCount_AndUsesPortFromInitString()
     {
         var fake = new FakeMaster();
-        fake.On("GET /iolink/v1/masters/1/identification", MasterIdent);
-        fake.On("GET /iolink/v1/masters/1/capabilities", "{\"numberOfPorts\":8,\"maxPowerSupply\":{\"value\":4,\"unit\":\"A\"}}");
+        fake.On("GET /iolink/v2/masters/1/identification", MasterIdent);
+        fake.On("GET /iolink/v2/masters/1/capabilities", "{\"numberOfPorts\":8,\"maxPowerSupply\":{\"value\":4,\"unit\":\"A\"}}");
         fake.On($"GET {EventLog}", "[]");
         var master = new JsonIntegrationMaster(null, fake);
 
@@ -239,8 +239,8 @@ public class JsonIntegrationMasterTests
     public void Open_PortCountFallsBackToPortList_AndProfileCountWins()
     {
         var fake = new FakeMaster();
-        fake.On("GET /iolink/v1/masters/1/identification", MasterIdent);
-        fake.On("GET /iolink/v1/masters/1/ports",
+        fake.On("GET /iolink/v2/masters/1/identification", MasterIdent);
+        fake.On("GET /iolink/v2/masters/1/ports",
             "[{\"portNumber\":1,\"statusInfo\":\"DEVICE_ONLINE\",\"deviceAlias\":\"master1port1\"}," +
             "{\"portNumber\":2,\"statusInfo\":\"NOT_AVAILABLE\",\"deviceAlias\":\"master1port2\"}]");
         fake.On($"GET {EventLog}", "[]");
@@ -252,6 +252,18 @@ public class JsonIntegrationMasterTests
         var fixedCount = new JsonIntegrationMaster(JsonIntegrationProfile.Parse("{\"ports\":{\"count\":16}}"), fake);
         fixedCount.Open("h", new AcceptAll());
         Assert.Equal(16, fixedCount.NumberOfChannels);
+    }
+
+    [Fact]
+    public void Open_V1BasePath_FromProfile()
+    {
+        var fake = new FakeMaster();
+        fake.On("GET /iolink/v1/masters/1/identification", MasterIdent);
+        var master = new JsonIntegrationMaster(JsonIntegrationProfile.Parse(
+            "{\"basePath\":\"/iolink/v1\",\"ports\":{\"count\":2},\"endpoints\":{\"events\":false}}"), fake);
+
+        Assert.Equal(OneDevice.Module.Definition.ConnectionError.NoError, master.Open("h", new AcceptAll()));
+        Assert.All(fake.Requests, r => Assert.StartsWith("GET /iolink/v1/", r.Route));
     }
 
     [Fact]
@@ -267,7 +279,7 @@ public class JsonIntegrationMasterTests
     public void Open_Fails_WhenNotAuthorized()
     {
         var fake = new FakeMaster();
-        fake.On("GET /iolink/v1/masters/1/identification", HttpStatusCode.Unauthorized,
+        fake.On("GET /iolink/v2/masters/1/identification", HttpStatusCode.Unauthorized,
             ApiError(151, "Authentication information is missing or invalid"));
         var master = new JsonIntegrationMaster(null, fake);
 
@@ -281,7 +293,7 @@ public class JsonIntegrationMasterTests
     public void Open_SendsTheProfilesAuthentication(string type, string? header)
     {
         var fake = new FakeMaster();
-        fake.On("GET /iolink/v1/masters/1/identification", MasterIdent);
+        fake.On("GET /iolink/v2/masters/1/identification", MasterIdent);
         var profile = JsonIntegrationProfile.Parse($"{{\"auth\":{{\"type\":\"{type}\"}},\"ports\":{{\"count\":2}}}}");
         var master = new JsonIntegrationMaster(profile, fake) { Username = "user", Password = "pass", Token = "abc.def" };
 
@@ -744,19 +756,81 @@ public class JsonIntegrationMasterTests
     }
 
     [Fact]
-    public void Events_RepeatedEqualEntries_AreCountedNotDropped()
+    public void Events_AreIdentifiedByTimeCodeAndOrigin_AndReportedOnce()
     {
         var a = Ev("P0DT1H2M3.000S", 1, 0x5110, "APPEARS");
         var log = Log(a);
         var (master, _) = Connected(() => log);
 
-        log = Log(a, a); // the same event again (relative time, same value)
+        // a again (also with another mode: not part of the key), the same code at another time and on another port
+        log = Log(a, Ev("P0DT1H2M3.000S", 1, 0x5110, "DISAPPEARS"), Ev("P0DT1H2M4.000S", 1, 0x5110),
+            Ev("P0DT1H2M3.000S", 2, 0x5110, alias: "master1port2"), Ev("P0DT1H2M3.000S", 2, 0x5110, alias: "master1port2"));
 
         Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out var code, out _, out _, out _,
             out _, out _, out _));
         Assert.Equal((ushort)0x5110, code);
         Assert.Equal(t_eInternal_Return_Codes.RETURN_NO_EVENT, master.ReadEvent(out _, out _, out _, out _, out _,
             out _, out _, out _));
+
+        master.SensorPortNumber = 1;
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out _, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_NO_EVENT, master.ReadEvent(out _, out _, out _, out _, out _,
+            out _, out _, out _));
+
+        // later reads: nothing new
+        master.SensorPortNumber = 0;
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_NO_EVENT, master.ReadEvent(out _, out _, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal(0, master.EventLossCount);
+    }
+
+    [Fact]
+    public void Events_WindowNewerThanLastSeenEvent_IsCountedAsPossibleLoss()
+    {
+        var log = Log(Ev("2026-12-07T10:00:00.000Z", 1, 0x1000), Ev("2026-12-07T10:00:01.000Z", 1, 0x1001));
+        var (master, _) = Connected(() => log);
+
+        // still overlapping: the window reaches back to the last seen event
+        log = Log(Ev("2026-12-07T10:00:01.000Z", 1, 0x1001), Ev("2026-12-07T10:00:02.000Z", 1, 0x1002));
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out var code, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal((ushort)0x1002, code);
+        Assert.Equal(0, master.EventLossCount);
+
+        // the whole window is newer than 10:00:02: whatever came between is gone; the window itself is reported
+        log = Log(Ev("2026-12-07T10:00:05.000Z", 1, 0x1005), Ev("2026-12-07T10:00:06.000Z", 1, 0x1006));
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out code, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal((ushort)0x1005, code);
+        Assert.Equal(1, master.EventLossCount);
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out code, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal((ushort)0x1006, code);
+    }
+
+    [Fact]
+    public void Events_RelativeTimes_AreComparedForLossToo()
+    {
+        var log = Log(Ev("PT10S", 1, 0x2000));
+        var (master, _) = Connected(() => log);
+
+        log = Log(Ev("PT1M", 1, 0x2001));
+        master.ReadEvent(out _, out _, out _, out _, out _, out _, out _, out _);
+
+        Assert.Equal(1, master.EventLossCount);
+    }
+
+    [Fact]
+    public void Events_EmptyLogBefore_IsNoLoss()
+    {
+        var log = "[]";
+        var (master, _) = Connected(() => log);
+
+        log = Log(Ev("2026-12-07T10:00:05.000Z", 1, 0x1005));
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out _, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal(0, master.EventLossCount);
     }
 
     [Fact]

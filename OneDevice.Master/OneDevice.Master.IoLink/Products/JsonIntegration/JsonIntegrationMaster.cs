@@ -22,9 +22,10 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
     ///     </para>
     ///     <para>
     ///         Events: the spec's event log has no sequence numbers and is not cleared by reading. Each poll reads the
-    ///         youngest <see cref="JsonIntegrationEventSettings.Window" /> entries and reports those that were not in
-    ///         the previous read; entries already in the log at <see cref="Open" /> are not reported. If more events
-    ///         than the window arrive between two polls, the oldest of them are missed. The API reports no event
+    ///         youngest <see cref="JsonIntegrationEventSettings.Window" /> entries; an event is identified by its time,
+    ///         code and origin and reported once. Entries already in the log at <see cref="Open" /> are not reported.
+    ///         If the oldest entry of a read is newer than the newest entry of the previous read, events may have been
+    ///         lost: this is logged as a warning and counted in <see cref="EventLossCount" />. The API reports no event
     ///         instance, so <c>Instance</c> is 0; an event whose origin names no device is reported as a port event.
     ///     </para>
     ///     <para>
@@ -118,8 +119,15 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
         private readonly ConcurrentDictionary<int, ConcurrentQueue<JiEventDto>> _events = new();
         private readonly object _eventPollLock = new();
 
-        // Fingerprint counts of the last read of each log (key 0: gateway log, else the port of a device log).
-        private readonly Dictionary<int, Dictionary<string, int>> _seenEvents = new();
+        // What the last read of each log saw (key 0: gateway log, else the port of a device log).
+        private sealed class EventLogState
+        {
+            public HashSet<string> Keys = new();
+            public EventTime? Newest;
+        }
+
+        private readonly Dictionary<int, EventLogState> _seenEvents = new();
+        private long _eventLossCount;
         private bool _eventsUnavailable;
         private int _eventNumber;
 
@@ -132,6 +140,12 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
 
         /// <summary>Number of process-data polls since creation (diagnostics: shows that polling is alive).</summary>
         public long ProcessDataPollCount => Interlocked.Read(ref _pollCount);
+
+        /// <summary>
+        ///     Number of event-log reads whose oldest entry was newer than the newest entry of the previous read: events
+        ///     may have been lost (more than <see cref="JsonIntegrationEventSettings.Window" /> events between two polls).
+        /// </summary>
+        public long EventLossCount => Interlocked.Read(ref _eventLossCount);
 
         /// <summary>Identification of the connected master (read in <see cref="Open" />).</summary>
         public string? MasterDescription { get; private set; }
@@ -407,37 +421,43 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
                     return;
                 }
 
-                // Port and device events of this master only (gateway and master entries have no port).
-                var entries = result.Value.Where(e =>
-                    e.Message?.Code != null && e.Origin?.PortNumber != null &&
-                    (e.Origin.MasterNumber ?? Profile.MasterNumber) == Profile.MasterNumber).ToList();
-
                 var key = fromGateway ? 0 : port;
-                var current = new Dictionary<string, int>();
-                foreach (var e in entries)
-                {
-                    var fp = Fingerprint(e);
-                    current[fp] = current.GetValueOrDefault(fp) + 1;
-                }
+                var times = result.Value.Select(e => ParseEventTime(e.Time)).Where(t => t != null)
+                    .Select(t => t!.Value).ToList();
+                var hadPrevious = _seenEvents.TryGetValue(key, out var previous);
 
-                if (_seenEvents.TryGetValue(key, out var previous))
+                // The window must reach back to the newest entry of the previous read, else entries were missed.
+                if (hadPrevious && previous!.Newest is { } lastSeen && times.Count > 0)
                 {
-                    var remaining = new Dictionary<string, int>(previous);
-                    foreach (var e in entries)
+                    var comparable = times.Where(t => t.IsComparableTo(lastSeen)).ToList();
+                    if (comparable.Count == times.Count && comparable.Min(t => t.Ticks) > lastSeen.Ticks)
                     {
-                        var fp = Fingerprint(e);
-                        if (remaining.GetValueOrDefault(fp) > 0)
-                        {
-                            remaining[fp]--;
-                            continue;
-                        }
-                        var eventPort = e.Origin!.PortNumber!.Value;
-                        _events.GetOrAdd(eventPort, _ => new ConcurrentQueue<JiEventDto>()).Enqueue(e);
-                        Log.Debug("IO-Link event port {Port}: 0x{Code:X4} {Mode} {Severity} ({Origin})", eventPort,
-                            e.Message!.Code, e.Message.Mode, e.Severity, IsPortEvent(e) ? "port" : "device");
+                        Interlocked.Increment(ref _eventLossCount);
+                        Log.Warning("JSON Integration master {Host}: the {Window} youngest log entries are all newer " +
+                                    "than the last event seen; events may have been lost (poll more often or raise " +
+                                    "events.window)", _host, Profile.Events.Window);
                     }
                 }
-                _seenEvents[key] = current; // first read of a log: only the baseline
+
+                // Port and device events of this master only (gateway and master entries have no port).
+                var current = new HashSet<string>();
+                foreach (var e in result.Value)
+                {
+                    if (e.Message?.Code == null || e.Origin?.PortNumber == null ||
+                        (e.Origin.MasterNumber ?? Profile.MasterNumber) != Profile.MasterNumber)
+                        continue;
+                    var eventKey = EventKey(e);
+                    if (!current.Add(eventKey) || !hadPrevious || previous!.Keys.Contains(eventKey))
+                        continue; // repeated, baseline read, or already reported
+
+                    var eventPort = e.Origin.PortNumber.Value;
+                    _events.GetOrAdd(eventPort, _ => new ConcurrentQueue<JiEventDto>()).Enqueue(e);
+                    Log.Debug("IO-Link event port {Port}: 0x{Code:X4} {Mode} {Severity} ({Origin})", eventPort,
+                        e.Message.Code, e.Message.Mode, e.Severity, IsPortEvent(e) ? "port" : "device");
+                }
+
+                var newest = times.Count == 0 ? (EventTime?)null : times.MaxBy(t => t.Ticks);
+                _seenEvents[key] = new EventLogState { Keys = current, Newest = newest ?? previous?.Newest };
             }
         }
 

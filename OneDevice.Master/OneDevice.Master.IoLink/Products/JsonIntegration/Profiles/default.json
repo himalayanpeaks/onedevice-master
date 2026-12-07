@@ -4,7 +4,7 @@
   "untested": false,
   "scheme": "http",
   "defaultHttpPort": null,
-  "basePath": "/iolink/v1",
+  "basePath": "/iolink/v2",
   "masterNumber": 1,
   "ports": { "count": null, "first": 1 },
   "deviceAlias": { "mode": "template", "template": "master{master}port{port}" },

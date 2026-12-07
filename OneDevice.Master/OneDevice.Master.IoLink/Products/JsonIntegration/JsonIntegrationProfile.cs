@@ -142,7 +142,7 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
 
         private const string ResourcePrefix = "OneDevice.Master.IoLink.JsonIntegration.Profiles.";
 
-        /// <summary>The plain spec: http, <c>/iolink/v1</c>, master 1, ports from 1, default aliases, no auth.</summary>
+        /// <summary>The plain spec: http, <c>/iolink/v2</c> (the spec's default), master 1, ports from 1, default aliases, no auth.</summary>
         public static JsonIntegrationProfile Default { get; } = new();
 
         public string Name { get; init; } = "IO-Link JSON Integration (plain spec)";
@@ -156,7 +156,8 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
         /// <summary>HTTP port used when the init string has none. Null: 80 for http, 443 for https.</summary>
         public int? DefaultHttpPort { get; init; }
 
-        public string BasePath { get; init; } = "/iolink/v1";
+        /// <summary>Base path of the API (default <c>/iolink/v2</c>; set <c>/iolink/v1</c> for masters with the v1 path).</summary>
+        public string BasePath { get; init; } = "/iolink/v2";
 
         public int MasterNumber { get; init; } = 1;
 
