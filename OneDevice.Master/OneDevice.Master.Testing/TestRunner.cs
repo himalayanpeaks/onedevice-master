@@ -10,7 +10,8 @@ namespace OneDevice.Master.Testing;
 public sealed record TestProgress(string TestId, TestCheck? Check = null, TestCaseResult? Result = null);
 
 /// <summary>
-///     Runs test cases against one device, in the given order, and reports progress as it goes. A test case that throws
+///     Runs test cases against one device, in the given order, and reports progress as it goes, in order: a case's
+///     checks while it runs, then its result, on the thread that runs it. A test case that throws
 ///     is reported as failed with its message; cancellation stops the run after the running case has finished its
 ///     restore (write tests restore in a finally block, so a cancelled run still leaves the device as it was).
 /// </summary>
@@ -28,9 +29,7 @@ public static class TestRunner
             TestCaseResult result;
             try
             {
-                var checks = progress == null
-                    ? null
-                    : new Progress<TestCheck>(check => progress.Report(new TestProgress(test.Id, check)));
+                var checks = progress == null ? null : new CheckProgress(progress, test.Id);
                 result = await test.RunAsync(context, checks, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -51,6 +50,15 @@ public static class TestRunner
 
         return new TestRunResult(started, DateTimeOffset.UtcNow, context.Device.Protocol, context.Port,
             context.Device.VendorId, context.Device.DeviceId, results, cancelled);
+    }
+
+    /// <summary>
+    ///     Passes a test case's checks on while the case reports them, not through <see cref="Progress{T}" />: that one
+    ///     posts to the thread pool, so a check could arrive after its case's result, or after the run has ended.
+    /// </summary>
+    private sealed class CheckProgress(IProgress<TestProgress> progress, string testId) : IProgress<TestCheck>
+    {
+        public void Report(TestCheck value) => progress.Report(new TestProgress(testId, value));
     }
 
     /// <summary>JSON options for the run result: camelCase, enums as names.</summary>
