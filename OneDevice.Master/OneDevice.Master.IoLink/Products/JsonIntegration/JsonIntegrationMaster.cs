@@ -23,7 +23,7 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
     ///     <para>
     ///         Events: the spec's event log has no sequence numbers and is not cleared by reading. Each poll reads the
     ///         youngest <see cref="JsonIntegrationEventSettings.Window" /> entries; an event is identified by its time,
-    ///         code and origin and reported once. Entries already in the log at <see cref="Open" /> are not reported.
+    ///         code, mode and origin and reported once. Entries already in the log at <see cref="Open" /> are not reported.
     ///         If the oldest entry of a read is newer than the newest entry of the previous read, events may have been
     ///         lost: this is logged as a warning and counted in <see cref="EventLossCount" />. The API reports no event
     ///         instance, so <c>Instance</c> is 0; an event whose origin names no device is reported as a port event.

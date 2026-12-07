@@ -120,11 +120,11 @@ namespace OneDevice.Master.IoLink.Products.JsonIntegration
         public static bool IsPortEvent(JiEventDto e) => string.IsNullOrEmpty(e.Origin?.DeviceAlias);
 
         /// <summary>
-        ///     Identity of a log entry: time + code + origin. The log has no sequence numbers; two entries with the same
-        ///     key are the same event.
+        ///     Identity of a log entry: time + code + mode + origin. The log has no sequence numbers; two entries with
+        ///     the same key are the same event.
         /// </summary>
         public static string EventKey(JiEventDto e) =>
-            $"{e.Time}|{e.Message?.Code}|{e.Origin?.Gateway}|{e.Origin?.MasterNumber}|{e.Origin?.PortNumber}|" +
+            $"{e.Time}|{e.Message?.Code}|{e.Message?.Mode}|{e.Origin?.Gateway}|{e.Origin?.MasterNumber}|{e.Origin?.PortNumber}|" +
             $"{e.Origin?.DeviceAlias}";
 
         /// <summary>

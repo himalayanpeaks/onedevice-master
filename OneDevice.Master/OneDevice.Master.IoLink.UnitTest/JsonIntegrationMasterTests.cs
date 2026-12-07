@@ -756,14 +756,14 @@ public class JsonIntegrationMasterTests
     }
 
     [Fact]
-    public void Events_AreIdentifiedByTimeCodeAndOrigin_AndReportedOnce()
+    public void Events_AreIdentifiedByTimeCodeModeAndOrigin_AndReportedOnce()
     {
         var a = Ev("P0DT1H2M3.000S", 1, 0x5110, "APPEARS");
         var log = Log(a);
         var (master, _) = Connected(() => log);
 
-        // a again (also with another mode: not part of the key), the same code at another time and on another port
-        log = Log(a, Ev("P0DT1H2M3.000S", 1, 0x5110, "DISAPPEARS"), Ev("P0DT1H2M4.000S", 1, 0x5110),
+        // a again, the same code at another time and on another port (twice)
+        log = Log(a, a, Ev("P0DT1H2M4.000S", 1, 0x5110),
             Ev("P0DT1H2M3.000S", 2, 0x5110, alias: "master1port2"), Ev("P0DT1H2M3.000S", 2, 0x5110, alias: "master1port2"));
 
         Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out var code, out _, out _, out _,
@@ -783,6 +783,29 @@ public class JsonIntegrationMasterTests
         Assert.Equal(t_eInternal_Return_Codes.RETURN_NO_EVENT, master.ReadEvent(out _, out _, out _, out _, out _,
             out _, out _, out _));
         Assert.Equal(0, master.EventLossCount);
+    }
+
+    [Fact]
+    public void Events_AppearsAndDisappearsAtTheSameTime_AreBothReported()
+    {
+        var log = "[]";
+        var (master, _) = Connected(() => log);
+
+        log = Log(Ev("2026-12-07T10:00:00.000Z", 1, 0x5110, "APPEARS"),
+            Ev("2026-12-07T10:00:00.000Z", 1, 0x5110, "DISAPPEARS"));
+
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out var code1, out _, out var mode1,
+            out _, out _, out _, out _));
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_OK, master.ReadEvent(out _, out var code2, out _, out var mode2,
+            out _, out _, out _, out _));
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_NO_EVENT, master.ReadEvent(out _, out _, out _, out _, out _,
+            out _, out _, out _));
+        Assert.Equal((0x5110, 0x5110), (code1, code2));
+        Assert.Equal((3, 2), (mode1, mode2)); // appears, then disappears
+
+        // read again: both already reported
+        Assert.Equal(t_eInternal_Return_Codes.RETURN_NO_EVENT, master.ReadEvent(out _, out _, out _, out _, out _,
+            out _, out _, out _));
     }
 
     [Fact]
