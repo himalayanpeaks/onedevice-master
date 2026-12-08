@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="OneDevice.Master.Testing.UnitTest" />
+    <InternalsVisibleTo Include="OneDevice.Master.IoLink.Testing" />
+    <InternalsVisibleTo Include="OneDevice.Master.CanOpen.Testing" />
   </ItemGroup>
 
 </Project>

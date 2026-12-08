@@ -65,17 +65,3 @@ public sealed class CanOpenIdentityTest : CanOpenTestCase
         return null;
     }
 }
-
-/// <summary>
-///     The CANopen test cases this package provides. More cases move here from the Portal one at a time;
-///     <see cref="All" /> is what a runner, the Agent or a CLI offers.
-/// </summary>
-public static class CanOpenTests
-{
-    /// <summary>A fresh list of every CANopen test case, in the order a run should use.</summary>
-    public static IReadOnlyList<IDeviceTest> All() => [new CanOpenIdentityTest()];
-
-    /// <summary>What the test cases are, without running them.</summary>
-    public static IReadOnlyList<TestCaseInfo> Catalog() =>
-        All().Select(t => TestCaseInfo.From(t, TestProtocols.CanOpen)).ToList();
-}
