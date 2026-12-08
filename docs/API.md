@@ -133,7 +133,9 @@ static class JUnitReport { string ToJUnitXml(this TestRunResult, string? suiteNa
   check passed and none failed; Skipped if every check was skipped; otherwise Failed.
 - `TestRunner.RunAsync` turns an exception from a test case into a failed result, and cancellation into
   `Cancelled = true` plus a failed result for the running case. A write test restores what it wrote in a `finally`
-  block, so a cancelled run still leaves the device as it was.
+  block, so a cancelled run still leaves the device as it was. Progress comes in order, on the thread that runs
+  the case: each check while the case reports it, then the case's result (since 3.6.0; 3.5.0 passed checks on through
+  `Progress<T>`, so one could arrive after its result).
 - Available cases: `IoLinkTests.All()`/`Catalog()` → `SDCI_TC_0149` (TCD_IODD_PARV_IDENT, read-only),
   `SDCI_TC_0152` (TCD_IODD_PARV_WRITEVERIFY, writes and restores); `CanOpenTests.All()`/`Catalog()` →
   `CANOPEN_TC_IDENT`. The remaining cases move here from the Portal one at a time (onedevice-portal issue #5).

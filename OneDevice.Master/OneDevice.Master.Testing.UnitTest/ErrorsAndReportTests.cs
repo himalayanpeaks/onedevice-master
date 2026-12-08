@@ -10,6 +10,50 @@ namespace OneDevice.Master.Testing.UnitTest;
 /// </summary>
 public class ErrorsAndReportTests
 {
+    /// <summary>
+    ///     A check reaches the caller while the test case reports it, so every check is out before its case's result
+    ///     and before the run ends (the agent streams them in this order and marks the last message "done").
+    /// </summary>
+    [Fact]
+    public async Task Checks_are_reported_in_order_before_their_result()
+    {
+        var reported = new List<TestProgress>();
+        var test = new ThreeChecks(reported);
+        var device = new DeviceModel(TestProtocols.IoLink, 1, 2, null, []);
+
+        var run = await TestRunner.RunAsync([test], new TestContext(new FakeTarget(), device),
+            new SyncProgress<TestProgress>(reported.Add));
+
+        Assert.True(test.EachCheckArrivedAtOnce);
+        Assert.Equal(["a", "b", "c", null], reported.Select(p => p.Check?.Check));
+        Assert.NotNull(reported[^1].Result);
+        Assert.Equal(1, run.Passed);
+    }
+
+    private sealed class ThreeChecks(List<TestProgress> reported) : IDeviceTest
+    {
+        public bool EachCheckArrivedAtOnce { get; private set; } = true;
+        public string Id => "T1";
+        public string Name => "three checks";
+        public string Purpose => "";
+        public string Reference => "";
+
+        public Task<TestCaseResult> RunAsync(TestContext context, IProgress<TestCheck>? progress = null,
+            CancellationToken ct = default)
+        {
+            var checks = new List<TestCheck>();
+            foreach (var name in new[] { "a", "b", "c" })
+            {
+                var check = new TestCheck(name, "-", "-", "-", TestVerdict.Passed);
+                checks.Add(check);
+                progress?.Report(check);
+                EachCheckArrivedAtOnce &= reported.Count == checks.Count;
+            }
+
+            return Task.FromResult(new TestCaseResult(Id, Name, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, checks));
+        }
+    }
+
     [Theory]
     [InlineData(0x8011, AccessOutcome.NotFound)] // Index not available
     [InlineData(0x8012, AccessOutcome.NotFound)] // Subindex not available
