@@ -155,6 +155,7 @@ public class DeviceModelTests
             Assert.False(string.IsNullOrWhiteSpace(t.Purpose));
             Assert.False(string.IsNullOrWhiteSpace(t.Reference));
         });
-        Assert.All(catalogue, t => Assert.Null(t.UserAction)); // none of the pilot tests needs the user
+        // only Back-to-box needs the user (a power cycle)
+        Assert.Equal(["SDCI_TC_0318"], catalogue.Where(t => t.UserAction != null).Select(t => t.Id));
     }
 }

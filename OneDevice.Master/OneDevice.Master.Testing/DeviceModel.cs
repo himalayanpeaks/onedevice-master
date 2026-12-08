@@ -64,7 +64,46 @@ public sealed record DeviceParameter(
 {
     /// <summary>Whole bytes a value of this parameter takes.</summary>
     public int ByteLength => Math.Max(1, (BitLength + 7) / 8);
+
+    /// <summary>IO-Link: number of elements of an ArrayT (1 for other types).</summary>
+    public int ArrayCount { get; init; } = 1;
+
+    /// <summary>IO-Link: encoding of a StringT ("UTF-8" or "US-ASCII"); null when the IODD gives none.</summary>
+    public string? Encoding { get; init; }
+
+    /// <summary>IO-Link: the IODD's excludedFromDataStorage (the parameter is not part of Data Storage).</summary>
+    public bool ExcludedFromDataStorage { get; init; }
+
+    /// <summary>IO-Link: the IODD's dynamic attribute (the Device changes the value by itself).</summary>
+    public bool Dynamic { get; init; }
+
+    /// <summary>CANopen: the EDS allows mapping this object into a PDO (PDOMapping=1).</summary>
+    public bool PdoMappable { get; init; }
 }
+
+/// <summary>
+///     IODD CommNetworkProfile and PhysicalLayer: what a connected Device must report in Direct Parameter Page 1
+///     (SDCI_TC_0150).
+/// </summary>
+/// <param name="IoLinkRevision">CommNetworkProfile/@iolinkRevision, e.g. "V1.1".</param>
+/// <param name="MinCycleTimeMicroseconds">PhysicalLayer/@minCycleTime in µs.</param>
+/// <param name="SioSupported">PhysicalLayer/@sioSupported.</param>
+/// <param name="Bitrate">PhysicalLayer/@bitrate (COM1 / COM2 / COM3).</param>
+public sealed record DeviceCommunication(
+    string? IoLinkRevision,
+    int MinCycleTimeMicroseconds,
+    bool SioSupported,
+    string? Bitrate = null,
+    int MSequenceCapability = 0);
+
+/// <summary>IODD DeviceFunction/Features: block parameterization, Data Storage and the supported access locks.</summary>
+public sealed record DeviceFeatures(
+    bool BlockParameter,
+    bool DataStorage,
+    bool ParameterAccessLock,
+    bool DataStorageLock = false,
+    bool LocalParameterizationLock = false,
+    bool LocalUserInterfaceLock = false);
 
 /// <summary>
 ///     The device description a test run works from: identity and the flat parameter list, built once from a
@@ -87,6 +126,21 @@ public sealed record DeviceModel(
 {
     public bool IsCanOpen => Protocol == TestProtocols.CanOpen;
 
+    /// <summary>IO-Link: what the IODD says about communication; null for CANopen or when the IODD has no profile.</summary>
+    public DeviceCommunication? Communication { get; init; }
+
+    /// <summary>IO-Link: the IODD's Features; null for CANopen or when the IODD has none.</summary>
+    public DeviceFeatures? Features { get; init; }
+
+    /// <summary>
+    ///     IO-Link: the values the IODD allows for V_SystemCommand (index 2), e.g. 0x80 Device reset. Empty when the
+    ///     IODD restricts none.
+    /// </summary>
+    public IReadOnlyList<int> SystemCommands { get; init; } = [];
+
+    /// <summary>The Device supports this SystemCommand according to its IODD.</summary>
+    public bool SupportsSystemCommand(int command) => SystemCommands.Contains(command);
+
     /// <summary>The parameter at this address, or null.</summary>
     public DeviceParameter? Find(int index, int subindex) =>
         Parameters.FirstOrDefault(p => p.Index == index && p.Subindex == subindex);
@@ -107,7 +161,38 @@ public sealed record DeviceModel(
             .Select(g => FromIoddVariable(g.First()))
             .OrderBy(p => p.Index).ThenBy(p => p.Subindex)
             .ToList();
-        return new DeviceModel(TestProtocols.IoLink, vendorId, deviceId, FromIoddIdentity(descriptor), parameters, source);
+        return new DeviceModel(TestProtocols.IoLink, vendorId, deviceId, FromIoddIdentity(descriptor), parameters, source)
+        {
+            Communication = FromIoddCommunication(descriptor.Communication),
+            Features = FromIoddFeatures(descriptor.Features),
+            SystemCommands = SystemCommandValues(descriptor)
+        };
+    }
+
+    /// <summary>IODD CommNetworkProfile / PhysicalLayer as the snapshot carries them; null when the IODD has none.</summary>
+    public static DeviceCommunication? FromIoddCommunication(DeviceDescriptor.IoLink.Variables.CommunicationProfile? profile) =>
+        profile == null
+            ? null
+            : new DeviceCommunication(profile.IoLinkRevision, profile.MinCycleTimeMicroseconds, profile.SioSupported,
+                profile.Bitrate, profile.MSequenceCapability);
+
+    /// <summary>IODD Features as the snapshot carries them; null when the IODD has none.</summary>
+    public static DeviceFeatures? FromIoddFeatures(DeviceDescriptor.IoLink.Variables.DeviceFeatures? f) =>
+        f == null
+            ? null
+            : new DeviceFeatures(f.BlockParameter, f.DataStorage, f.ParameterAccessLock, f.DataStorageLock,
+                f.LocalParameterizationLock, f.LocalUserInterfaceLock);
+
+    /// <summary>Values of V_SystemCommand (index 2) as the Device's IODD restricts them.</summary>
+    public static IReadOnlyList<int> SystemCommandValues(IoLinkDescriptor descriptor)
+    {
+        var command = descriptor.Variables.ParamsCollection.Concat(descriptor.Variables.CommandsCollection)
+            .FirstOrDefault(v => v.Index == 2 && v.Subindex == 0);
+        return (command?.Valid ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(v => int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var x) ? x : (int?)null)
+            .OfType<int>()
+            .ToList();
     }
 
     /// <summary>Builds the snapshot from an EDS (<see cref="DeviceDescriptor.CanOpen.Descriptor" />).</summary>
@@ -132,13 +217,22 @@ public sealed record DeviceModel(
     public static DeviceParameter FromIoddVariable(IoLinkVariable v) => new(
         v.Name, v.Index, v.Subindex, v.Access, v.DataType, v.LengthInBits, v.Offset, v.Minimum, v.Maximum, v.Default,
         v.Valid, v.IsSubIndexSupported, v.ValidDisplayTexts,
-        string.IsNullOrWhiteSpace(v.DisplayName) ? null : v.DisplayName);
+        string.IsNullOrWhiteSpace(v.DisplayName) ? null : v.DisplayName)
+    {
+        ArrayCount = v.ArrayCount,
+        Encoding = v.Encoding,
+        ExcludedFromDataStorage = v.ExcludedFromDataStorage,
+        Dynamic = v.IsDynamic
+    };
 
     /// <summary>One EDS entry as a snapshot parameter.</summary>
     public static DeviceParameter FromEdsVariable(CanOpenVariable v) => new(
         v.Name, v.Index, v.Subindex, v.Access, v.DataType, v.LengthInBits, 0, v.Minimum, v.Maximum, v.Default, v.Valid,
         true, null, string.IsNullOrWhiteSpace(v.DisplayName) ? null : v.DisplayName, v.ObjectName, v.CanOpenDataType,
-        v.EdsAccess);
+        v.EdsAccess)
+    {
+        PdoMappable = v.PdoMappable
+    };
 
     /// <summary>IODD ProfileBody/DeviceIdentity; null when the IODD has none or its IDs are not numbers.</summary>
     private static DeviceIdentity? FromIoddIdentity(IoLinkDescriptor descriptor)
